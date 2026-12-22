@@ -1,3 +1,4 @@
+import { useEffect, useRef } from 'react';
 import { formatDuration, type OperationProgress } from '../utils/progress';
 
 /** A progress bar: filled to `percent`, or a sliding stripe when the percentage isn't known. */
@@ -19,6 +20,13 @@ const Stat = ({ label, value }: { label: string; value: string }) => (
 export default function OperationStatus({ progress, busy, logs }: {
   progress: OperationProgress; busy: boolean; logs: string;
 }) {
+  const logsRef = useRef<HTMLPreElement>(null);
+
+  useEffect(() => {
+    const el = logsRef.current;
+    if (el) el.scrollTop = el.scrollHeight;
+  }, [logs]);
+
   return <section aria-label="Operation status" className="mt-6 text-left rounded-xl bg-white/[0.03] ring-1 ring-white/10 p-4">
     <div className="flex items-baseline justify-between gap-3">
       <div role="status" aria-live="polite" aria-atomic="true" className="text-sm font-medium text-slate-200 flex items-center gap-2 min-w-0">
@@ -40,9 +48,13 @@ export default function OperationStatus({ progress, busy, logs }: {
         {progress.eta !== undefined && <Stat label="ETA" value={formatDuration(Math.ceil(progress.eta))} />}
       </div>
     )}
-    <details className="mt-3 group">
+    <details open className="mt-3 group" onToggle={(e) => {
+      if (e.currentTarget.open && logsRef.current) {
+        logsRef.current.scrollTop = logsRef.current.scrollHeight;
+      }
+    }}>
       <summary className="cursor-pointer select-none text-xs text-slate-400 hover:text-slate-200">Show logs</summary>
-      <pre tabIndex={0} aria-label="Operation logs"
+      <pre ref={logsRef} tabIndex={0} aria-label="Operation logs"
         className="mt-2 p-3 rounded-lg bg-black/50 ring-1 ring-white/10 text-[11px] leading-relaxed text-emerald-300/90 font-mono"
         style={{ maxHeight: 320, overflow: 'auto', whiteSpace: 'pre-wrap', overflowWrap: 'anywhere' }}>{logs || 'No output yet.'}</pre>
     </details>
