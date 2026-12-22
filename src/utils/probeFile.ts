@@ -77,9 +77,7 @@ export const probeFile = async (ffmpeg: FFmpeg, file: File, isActive: () => bool
   if (!mounted) throw new Error('Could not read the file.');
   try {
     checkActive();
-    // The 0.12 cores report -1 from ffprobe even when it succeeds, so the exit code
-    // can't be trusted: success is a JSON file that parses.
-    await ffmpeg.ffprobe([
+    const exitCode = await ffmpeg.ffprobe([
       // Quiet, so nothing reaches the log listeners of a conversion started meanwhile.
       '-v', 'info', '-print_format', 'json',
       '-show_entries',
@@ -87,6 +85,7 @@ export const probeFile = async (ffmpeg: FFmpeg, file: File, isActive: () => bool
       `${PROBE_DIR}/${file.name}`, '-o', PROBE_OUTPUT,
     ], PROBE_TIMEOUT_MS);
     checkActive();
+    if (exitCode !== 0) throw new Error(`ffprobe exited with code ${exitCode}`);
     const output = await ffmpeg.readFile(PROBE_OUTPUT, 'utf8');
     checkActive();
     return parseProbeOutput(output as string);

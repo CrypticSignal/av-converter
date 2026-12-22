@@ -2,7 +2,7 @@
  * FFmpeg's worker, which runs the FFmpeg core. FFmpeg.load() starts this in place of
  * ffmpeg.wasm's own worker (its classWorkerURL option; see convertFile.ts).
  *
- * It's a TypeScript copy of @ffmpeg/ffmpeg's worker (dist/esm/worker.js in version 0.12.15), so
+ * It's a TypeScript copy of @ffmpeg/ffmpeg's worker (dist/esm/worker.js in version 0.13.0), so
  * it answers the same requests in the same way, with one addition: it can mount a folder whose
  * file is kept on disk, in the browser's private storage, rather than in memory (see
  * diskFileSystem.ts). FFmpeg writes its output there, so a large output doesn't have to fit in
@@ -17,6 +17,11 @@ import { createDiskFileSystem, DISK_FS, type DiskMountOptions, type EmscriptenFS
 
 /** The parts of the core's Emscripten file system used here, and by the disk file system. */
 interface FileSystem extends EmscriptenFS {
+  open(path: string, flags: string): { fd: number };
+  getStreamChecked(fd: number): unknown;
+  read(stream: unknown, buffer: Uint8Array, offset: number, length: number, position?: number): number;
+  write(stream: unknown, buffer: Uint8Array, offset: number, length: number, position?: number): number;
+  close(stream: unknown): void;
   readFile(path: string, options: { encoding?: string }): Uint8Array | string;
   writeFile(path: string, data: Uint8Array | string): void;
   unlink(path: string): void;
@@ -35,10 +40,12 @@ interface FileSystem extends EmscriptenFS {
 interface Core {
   FS: FileSystem;
   ret: number;
-  exec(...args: string[]): void;
-  ffprobe(...args: string[]): void;
+  exec(...args: string[]): number | Promise<number>;
+  ffprobe(...args: string[]): number | Promise<number>;
   reset(): void;
   setTimeout(timeout: number): void;
+  setAbortFlag(flag: Int32Array): void;
+  setThreads(threads: number): void;
   setLogger(logger: (data: unknown) => void): void;
   setProgress(handler: (data: unknown) => void): void;
 }
@@ -49,28 +56,53 @@ type CreateCore = (options: { mainScriptUrlOrBlob: string }) => Promise<Core>;
 const scope = self as unknown as Pick<Worker, 'postMessage' | 'onmessage'>;
 
 let ffmpeg: Core | undefined;
+let queue: Promise<void> = Promise.resolve();
 
-/** Starts the core. convertFile.ts always gives every URL (the single-threaded core has no thread worker file). */
-const load = async ({ coreURL, wasmURL, workerURL }: { coreURL: string; wasmURL: string; workerURL?: string }) => {
-  const first = !ffmpeg;
+/** Starts the core. convertFile.ts always gives coreURL and wasmURL (0.13 has no separate thread worker file). */
+const load = async ({ coreURL, wasmURL, threads }: { coreURL: string; wasmURL: string; threads?: number }) => {
+  // A second core would leak the first one's memory and threads; terminate() and load() again to switch.
+  if (ffmpeg) return false;
   const createCore: CreateCore = (await import(/* @vite-ignore */ coreURL)).default;
   if (!createCore) throw new Error('failed to import ffmpeg-core.js');
-  ffmpeg = await createCore({
-    // As in ffmpeg.wasm: the core finds its .wasm and thread worker files from these, encoded
-    // in the URL (the multi-threaded core fails to start otherwise).
-    mainScriptUrlOrBlob: `${coreURL}#${btoa(JSON.stringify({ wasmURL, workerURL }))}`,
-  });
+  try {
+    ffmpeg = await createCore({
+      // As in ffmpeg.wasm: the core finds its .wasm file from this, encoded in the URL hash
+      // (the multi-threaded core's threads also start from coreURL).
+      mainScriptUrlOrBlob: `${coreURL}#${btoa(JSON.stringify({ wasmURL }))}`,
+    });
+  } catch (error) {
+    if (error instanceof WebAssembly.CompileError || /magic/i.test(String(error))) {
+      throw new Error(`${wasmURL} is not a WebAssembly file (${String(error)})`, { cause: error });
+    }
+    if (String(error).includes('not cross-origin isolated')) {
+      throw new Error(
+        '@ffmpeg/core-mt needs SharedArrayBuffer: serve the page with the headers '
+        + 'Cross-Origin-Opener-Policy: same-origin and Cross-Origin-Embedder-Policy: require-corp '
+        + '(or credentialless), or use the single-threaded @ffmpeg/core',
+        { cause: error },
+      );
+    }
+    throw error;
+  }
+  if (threads !== undefined) ffmpeg.setThreads(threads);
   ffmpeg.setLogger(data => scope.postMessage({ type: 'LOG', data }));
   ffmpeg.setProgress(data => scope.postMessage({ type: 'PROGRESS', data }));
-  return first;
+  return true;
 };
 
-const run = (core: Core, command: 'exec' | 'ffprobe', { args, timeout = -1 }: { args: string[]; timeout?: number }) => {
+const run = async (
+  core: Core,
+  command: 'exec' | 'ffprobe',
+  { args, timeout = -1, abortFlag }: { args: string[]; timeout?: number; abortFlag?: Int32Array },
+) => {
   core.setTimeout(timeout);
-  core[command](...args);
-  const ret = core.ret;
-  core.reset();
-  return ret;
+  if (abortFlag) core.setAbortFlag(abortFlag);
+  try {
+    await core[command](...args);
+    return core.ret;
+  } finally {
+    core.reset();
+  }
 };
 
 /**
@@ -120,6 +152,42 @@ const unmount = (fs: FileSystem, mountPoint: string) => {
   }
 };
 
+// Emscripten's FS throws ErrnoError objects, which aren't Errors and only carry an errno.
+const ERRNO: Record<number, string> = {
+  2: 'EACCES: permission denied',
+  8: 'EBADF: bad file descriptor',
+  10: 'EBUSY: resource busy',
+  20: 'EEXIST: file already exists',
+  28: 'EINVAL: invalid argument',
+  31: 'EISDIR: is a directory',
+  44: 'ENOENT: no such file or directory',
+  54: 'ENOTDIR: not a directory',
+  55: 'ENOTEMPTY: directory not empty',
+  63: 'EPERM: operation not permitted',
+};
+
+const toError = (error: unknown): Error => {
+  const errno = (error as { errno?: number })?.errno;
+  if (errno !== undefined) return new Error(`ErrnoError: ${ERRNO[errno] ?? `errno ${errno}`}`);
+  if (error instanceof Error) {
+    // Structured clone resets custom Error names like WebAssembly.RuntimeError to "Error" in
+    // browsers, so preserve the RuntimeError prefix in message for @ffmpeg/ffmpeg's crash check.
+    if (error.name === 'RuntimeError') return new Error(`RuntimeError: ${error.message}`);
+    return error;
+  }
+  return new Error(String(error));
+};
+
+// Only transfer standalone ArrayBuffers: transferring a subarray detaches the parent buffer,
+// and SharedArrayBuffers aren't transferable.
+const toTransferList = (data: unknown): Transferable[] =>
+  data instanceof Uint8Array
+  && data.buffer instanceof ArrayBuffer
+  && data.byteOffset === 0
+  && data.byteLength === data.buffer.byteLength
+    ? [data.buffer]
+    : [];
+
 // eslint-disable-next-line @typescript-eslint/no-explicit-any -- each request has its own data
 type Request = { id: number; type: string; data: any };
 
@@ -130,6 +198,14 @@ const handle = async ({ type, data }: Request): Promise<unknown> => {
   switch (type) {
     case 'EXEC': return run(ffmpeg, 'exec', data);
     case 'FFPROBE': return run(ffmpeg, 'ffprobe', data);
+    case 'OPEN': return fs.open(data.path, data.flags).fd;
+    case 'READ': {
+      const buffer = new Uint8Array(data.length);
+      const count = fs.read(fs.getStreamChecked(data.fd), buffer, 0, data.length, data.position);
+      return count < data.length ? buffer.slice(0, count) : buffer;
+    }
+    case 'WRITE': return fs.write(fs.getStreamChecked(data.fd), data.data, 0, data.data.length, data.position);
+    case 'CLOSE': fs.close(fs.getStreamChecked(data.fd)); return true;
     case 'WRITE_FILE': fs.writeFile(data.path, data.data); return true;
     case 'READ_FILE': return fs.readFile(data.path, { encoding: data.encoding });
     case 'DELETE_FILE': fs.unlink(data.path); return true;
@@ -142,9 +218,8 @@ const handle = async ({ type, data }: Request): Promise<unknown> => {
     case 'MOUNT': {
       // Our own file system, which isn't one of the core's (see diskFileSystem.ts).
       if (data.fsType === DISK_FS) return mountDisk(fs, data.options, data.mountPoint);
-      const filesystem = fs.filesystems[data.fsType];
-      if (!filesystem) return false;
-      fs.mount(filesystem, data.options, data.mountPoint);
+      if (!Object.hasOwn(fs.filesystems, data.fsType)) return false;
+      fs.mount(fs.filesystems[data.fsType], data.options, data.mountPoint);
       return true;
     }
     case 'UNMOUNT': unmount(fs, data.mountPoint); return true;
@@ -152,16 +227,23 @@ const handle = async ({ type, data }: Request): Promise<unknown> => {
   }
 };
 
-scope.onmessage = async ({ data: request }: MessageEvent<Request>) => {
+const handleMessage = async ({ data: request }: MessageEvent<Request>): Promise<void> => {
   let result: unknown;
   try {
     result = await handle(request);
   } catch (error) {
-    // ffmpeg.wasm passes errors on as strings.
-    scope.postMessage({ id: request.id, type: 'ERROR', data: String(error) });
+    const wrapped = toError(error);
+    try {
+      scope.postMessage({ id: request.id, type: 'ERROR', data: wrapped });
+    } catch {
+      scope.postMessage({ id: request.id, type: 'ERROR', data: wrapped.message || wrapped.toString() });
+    }
     return;
   }
-  // Move a file's bytes to the page rather than copying them.
-  const transfer = result instanceof Uint8Array ? [result.buffer] : [];
-  scope.postMessage({ id: request.id, type: request.type, data: result }, transfer);
+  scope.postMessage({ id: request.id, type: request.type, data: result }, toTransferList(result));
+};
+
+// Serialize messages so async exec()/ffprobe() calls can't interleave with FS calls.
+scope.onmessage = (event: MessageEvent<Request>) => {
+  queue = queue.then(() => handleMessage(event)).catch(() => {});
 };

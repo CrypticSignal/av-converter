@@ -1,7 +1,7 @@
 From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
 From: av-converter <av-converter@users.noreply.github.com>
-Date: Sun, 8 Nov 2026 03:47:13 +0000
-Subject: [PATCH 3/3] Build libaom to encode AV1
+Date: Tue, 22 Dec 2026 03:19:30 +0000
+Subject: [PATCH 2/2] Build libaom to encode AV1
 
 libaom 3.9.1 is built from the official release tarball, pinned by its
 SHA-256 checksum (its contents match the v3.9.1 tag), and enabled with
@@ -17,15 +17,15 @@ stage; it now:
 Unlike SVT-AV1, it works without threads, and in the multi-threaded core it
 was faster than SVT-AV1 for the same quality.
 ---
- Dockerfile   | 18 +++++++++++++++++-
+ Dockerfile   | 17 ++++++++++++++++-
  build/aom.sh |  5 +++++
- 2 files changed, 22 insertions(+), 1 deletion(-)
+ 2 files changed, 21 insertions(+), 1 deletion(-)
 
 diff --git a/Dockerfile b/Dockerfile
-index df387e8..de1577d 100644
+index 3f95610..8b404dc 100644
 --- a/Dockerfile
 +++ b/Dockerfile
-@@ -151,6 +151,18 @@ ADD https://gitlab.com/AOMediaCodec/SVT-AV1.git#$SVTAV1_BRANCH /src
+@@ -160,6 +160,18 @@ ADD https://gitlab.com/AOMediaCodec/SVT-AV1.git#$SVTAV1_BRANCH /src
  COPY build/svtav1.sh /src/build.sh
  RUN bash -x /src/build.sh
  
@@ -43,8 +43,8 @@ index df387e8..de1577d 100644
 +
  # Base ffmpeg image with dependencies and source code populated.
  FROM emsdk-base AS ffmpeg-base
- RUN embuilder build sdl2 sdl2-mt
-@@ -167,6 +179,7 @@ COPY --from=libass-builder $INSTALL_DIR $INSTALL_DIR
+ # n9.0.2
+@@ -176,6 +188,7 @@ COPY --from=libass-builder $INSTALL_DIR $INSTALL_DIR
  COPY --from=zimg-builder $INSTALL_DIR $INSTALL_DIR
  COPY --from=dav1d-builder $INSTALL_DIR $INSTALL_DIR
  COPY --from=svtav1-builder $INSTALL_DIR $INSTALL_DIR
@@ -52,7 +52,7 @@ index df387e8..de1577d 100644
  
  # Build ffmpeg
  FROM ffmpeg-base AS ffmpeg-builder
-@@ -187,6 +200,8 @@ RUN bash -x /src/build.sh \
+@@ -197,6 +210,8 @@ RUN bash -x /src/build.sh \
        --enable-libass \
        --enable-libzimg \
        --enable-libdav1d \
@@ -60,17 +60,16 @@ index df387e8..de1577d 100644
 +      --disable-decoder=libaom_av1 \
        ${FFMPEG_MT:+--enable-libsvtav1}
  
- # Build ffmpeg.wasm
-@@ -215,7 +230,8 @@ ENV FFMPEG_LIBS \
-       -lharfbuzz \
-       -lass \
-       -lzimg \
--      -ldav1d
-+      -ldav1d \
-+      -laom
- # SVT-AV1 needs threads, so it's only linked into the multi-threaded core.
- RUN mkdir -p /src/dist/umd && bash -x /src/build.sh \
-       ${FFMPEG_LIBS} ${FFMPEG_MT:+-lSvtAv1Enc} \
+ # Build ffmpeg.wasm: patch FFmpeg's fftools (patches/ffmpeg) and link them
+@@ -207,7 +222,7 @@ RUN git apply /patches/*.patch
+ COPY src/green /src/src/green
+ COPY src/bind /src/src/bind
+ COPY build/ffmpeg-wasm.sh build.sh
+-ENV FFMPEG_LIBS="-lx264 ${FFMPEG_MT:+-lx265} -lvpx -lmp3lame -logg -ltheora -lvorbis -lvorbisenc -lvorbisfile -lopus -lz -lwebpmux -lwebp -lsharpyuv -lfreetype -lfribidi -lharfbuzz -lass -lzimg -ldav1d ${FFMPEG_MT:+-lSvtAv1Enc}"
++ENV FFMPEG_LIBS="-lx264 ${FFMPEG_MT:+-lx265} -lvpx -lmp3lame -logg -ltheora -lvorbis -lvorbisenc -lvorbisfile -lopus -lz -lwebpmux -lwebp -lsharpyuv -lfreetype -lfribidi -lharfbuzz -lass -lzimg -ldav1d -laom ${FFMPEG_MT:+-lSvtAv1Enc}"
+ # FFMPEG_JSPI=yes (with FFMPEG_ST=yes): the single-threaded core with JSPI,
+ # built next to it as ffmpeg-core-jspi.js.
+ ARG FFMPEG_JSPI
 diff --git a/build/aom.sh b/build/aom.sh
 index 256907e..869eb0a 100755
 --- a/build/aom.sh

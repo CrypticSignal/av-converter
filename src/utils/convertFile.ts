@@ -1,13 +1,12 @@
 import type { FFFSType, FFmpeg } from '@ffmpeg/ffmpeg';
 import { toBlobURL } from '@ffmpeg/util';
 // Both cores are bundled by Vite as content-hashed assets, so browsers can cache them for good.
-// They're built from ffmpeg.wasm's source (see vendor/ffmpeg-core/README.md), because the
-// latest npm release lacks the fix for the Opus encoder running out of stack.
+// They're built from ffmpeg.wasm's source (see vendor/ffmpeg-core/README.md) with AV1 encoders
+// (libaom and SVT-AV1) added.
 import singleThreadCoreURL from '../../vendor/ffmpeg-core/st/ffmpeg-core.js?url';
 import singleThreadWasmURL from '../../vendor/ffmpeg-core/st/ffmpeg-core.wasm?url';
 import multiThreadCoreURL from '../../vendor/ffmpeg-core/mt/ffmpeg-core.js?url';
 import multiThreadWasmURL from '../../vendor/ffmpeg-core/mt/ffmpeg-core.wasm?url';
-import multiThreadWorkerURL from '../../vendor/ffmpeg-core/mt/ffmpeg-core.worker.js?url';
 // Our own copy of ffmpeg.wasm's worker, which can also keep a file on disk (see ffmpegWorker.ts).
 import ffmpegWorkerURL from './ffmpegWorker?worker&url';
 import type { AlertSeverity } from '../components/Alert';
@@ -85,7 +84,6 @@ const coreFiles = (threads: boolean): [url: string, type: string][] => threads
   ? [
       [multiThreadCoreURL, 'text/javascript'],
       [multiThreadWasmURL, 'application/wasm'],
-      [multiThreadWorkerURL, 'text/javascript'],
     ]
   : [
       [singleThreadCoreURL, 'text/javascript'],
@@ -109,10 +107,9 @@ const loadCore = async (ffmpeg: FFmpeg, threads: boolean, isActive: () => boolea
       urls.push(await toBlobURL(url, type));
     }
     if (!isActive()) throw new Error('Page unmounted');
-    const [coreURL, wasmURL, workerURL] = urls;
-    // The single-threaded core has no worker file.
+    const [coreURL, wasmURL] = urls;
     try {
-      await ffmpeg.load({ classWorkerURL: ffmpegWorkerURL, coreURL, wasmURL, ...(workerURL && { workerURL }) });
+      await ffmpeg.load({ classWorkerURL: ffmpegWorkerURL, coreURL, wasmURL });
     } catch (error) {
       throw new CoreStartError(error);
     }
@@ -136,7 +133,7 @@ export const loadFFmpeg = (ffmpeg: FFmpeg, isActive = () => true): Promise<void>
       // Only a core that failed to start is the threads' fault, not a failed download or a
       // cancelled load (terminating the worker also fails the load, but isActive is then false).
       if (!threads || !(error instanceof CoreStartError) || !isActive()) throw error;
-      // The multi-threaded core reserves 1 GB of memory and starts 32 threads up front,
+      // The multi-threaded core reserves 1 GB of memory and starts 64 threads up front,
       // which some browsers and devices refuse. The single-threaded core needs far less.
       console.warn('The multi-threaded FFmpeg core failed to load, so the single-threaded one is used.', error);
       threadsFailed = true;
@@ -152,8 +149,9 @@ export const loadFFmpeg = (ffmpeg: FFmpeg, isActive = () => true): Promise<void>
 };
 
 /**
- * Restart an instance on the single-threaded core, which it then keeps. FFmpeg's memory can
- * grow to about 2 GB there, while the multi-threaded core's is fixed at 1 GB.
+ * Restart an instance on the single-threaded core, which it then keeps. The single-threaded
+ * core starts with far less memory (32 MB vs 1 GB) and has no threads to hang or exhaust the
+ * thread pool.
  */
 const switchToSingleThread = (ffmpeg: FFmpeg, isActive: () => boolean) => {
   singleThreaded.add(ffmpeg);
@@ -225,10 +223,10 @@ export const DELETE_DELAY_MS = 1000;
 
 /**
  * Why a conversion is tried again:
- * - 'crashed' or 'stalled': the multi-threaded core crashed (most likely by running out of
- *   memory) or stopped responding, so it's tried on the single-threaded core. Its memory can
- *   grow further, and it has no threads to hang. It's slower, but can finish where threads can't
- *   (e.g. with very large video frames, or filters that buffer a lot).
+ * - 'crashed' or 'stalled': the multi-threaded core crashed (e.g. from running out of memory
+ *   or exhausting its 64-thread pool) or stopped responding, so it's tried on the single-threaded
+ *   core. It starts with far less memory (32 MB vs 1 GB) and has no threads to hang or run out
+ *   of workers. It's slower, but can finish where threads can't.
  * - 'storage-full': the site's storage allowance ran out while the converted file was being
  *   written to disk, so it's tried with the file held in memory instead. Private windows allow
  *   very little storage, for example, and the file may well still fit in memory.
@@ -268,10 +266,9 @@ const convertOnce = async (ffmpeg: FFmpeg, job: ConversionJob, onDisk: boolean, 
   // Whether the multi-threaded core failed to start just now, so the single-threaded one is used.
   let fellBack = false;
   /**
-   * Whether the core crashed while running the command. The multi-threaded core's memory is
-   * fixed at 1 GB, and FFmpeg needing more makes it crash (ffmpeg.wasm then reports a
-   * TypeError rather than running out of memory). The single-threaded core's memory can grow
-   * to about 2 GB. Files, including the output, are held outside that memory.
+   * Whether the core crashed while running the command (e.g. a WebAssembly trap, running out of
+   * memory, or exhausting the multi-threaded core's 64-thread pool). Both cores can grow up to
+   * 4 GB, and files (including the output) are held outside that memory.
    */
   let execCrashed = false;
   /** Whether the watchdog stopped the core because FFmpeg stopped responding. */
@@ -458,7 +455,7 @@ const convertOnce = async (ffmpeg: FFmpeg, job: ConversionJob, onDisk: boolean, 
   } catch (error) {
     if (isActive()) {
       console.error(error);
-      // ffmpeg.wasm passes errors from its worker on as plain strings.
+      // @ffmpeg/ffmpeg 0.13 rejects with Error objects; keep string handling as a fallback.
       const message = error instanceof Error ? error.message : typeof error === 'string' ? error : undefined;
       const detail = firstError ?? message;
       if (execCrashed && !withoutThreads && usesThreads(ffmpeg)) {

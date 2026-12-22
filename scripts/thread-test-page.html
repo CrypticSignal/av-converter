@@ -24,7 +24,6 @@ window.convert = async (inputName, args, outName, timeoutMs) => {
     await ffmpeg.load({
       coreURL: await toBlobURL('core/ffmpeg-core.js', 'text/javascript'),
       wasmURL: await toBlobURL('core/ffmpeg-core.wasm', 'application/wasm'),
-      workerURL: await toBlobURL('core/ffmpeg-core.worker.js', 'text/javascript'),
     });
 
     // Give FFmpeg the input file, which the script put next to this page.

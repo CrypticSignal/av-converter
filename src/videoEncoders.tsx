@@ -220,8 +220,8 @@ export const VIDEO_ENCODERS: Record<string, VideoEncoder> = {
     containers: ['mp4', 'mkv', 'mov', 'ts', 'nut'],
     // hvc1 is the tag Apple's players need to play HEVC in MP4 or MOV.
     args: s => ['-crf', s.x265Crf, '-preset', s.x265Preset, '-pix_fmt', 'yuv420p', '-tag:v', 'hvc1'],
-    // x265 always starts its own threads, which never run in the single-threaded core, so it hangs there.
-    note: 'H.265 needs multi-threaded FFmpeg. In browsers that don\'t allow it here, the conversion won\'t finish.',
+    // libx265 is only built into the multi-threaded core (it needs threads).
+    note: 'H.265 needs multi-threaded FFmpeg. In browsers that don\'t allow it here, it isn\'t available.',
     Panel: ({ settings, set }) => <>
       <LabeledSlider id="x265_crf" label="CRF" value={settings.x265Crf} onChange={v => set('x265Crf', v)} min={0} max={51} step={1} />
       <SettingNote>A lower CRF means higher quality and a larger file. 28 is the default, and gives about the same quality as H.264 at CRF 23.</SettingNote>
@@ -465,10 +465,6 @@ export const VIDEO_ENCODERS: Record<string, VideoEncoder> = {
   // Uncompressed ---------------------------------------------------------------
   rawvideo: uncompressed('Raw video (rawvideo)', [...COMMON_VIDEO]),
   v210: uncompressed('10-bit 4:2:2 (v210)', ['mov', 'mkv', 'avi', 'nut']),
-  v308: uncompressed('Packed 4:4:4 (v308)', ['mov', 'mkv', 'avi', 'nut']),
-  v408: uncompressed('Packed QT 4:4:4:4 (v408)', ['mov', 'mkv', 'avi', 'nut']),
-  v410: uncompressed('10-bit 4:4:4 (v410)', ['mov', 'mkv', 'avi', 'nut']),
-  ayuv: uncompressed('Packed MS 4:4:4:4 (ayuv)', ['avi', 'mkv', 'mov', 'nut']),
   y41p: uncompressed('YUV 4:1:1 12-bit (y41p)', ['avi', 'mkv', 'mov', 'nut']),
   yuv4: uncompressed('Packed 4:2:0 (yuv4)', ['avi', 'mkv', 'mov', 'nut']),
   r210: uncompressed('10-bit RGB (r210)', ['mov', 'mkv', 'avi', 'nut']),

@@ -1,11 +1,14 @@
 # FFmpeg WebAssembly patches
 
-These three patches add AV1 support to the FFmpeg WebAssembly cores that the converter uses. They
-apply to ffmpeg.wasm at the commit pinned in `../build.sh` (`f876f907`), in this order:
+These two patches add AV1 encoding support to the FFmpeg WebAssembly cores that the converter uses.
+They apply to ffmpeg.wasm at the commit pinned in `../build.sh` (`446408e7`, tag `v0.13.0`), in
+this order:
 
-1. `0001-Build-dav1d-to-decode-AV1.patch`: decodes AV1.
-2. `0002-Build-SVT-AV1-to-encode-AV1-in-the-multi-threaded-co.patch`: encodes AV1, multi-threaded core only.
-3. `0003-Build-libaom-to-encode-AV1.patch`: encodes AV1, both cores.
+1. `0001-Build-SVT-AV1-to-encode-AV1-in-the-multi-threaded-co.patch`: encodes AV1, multi-threaded core only.
+2. `0002-Build-libaom-to-encode-AV1.patch`: encodes AV1, both cores.
+
+(AV1 decoding via `dav1d` 1.5.4 is built into upstream ffmpeg.wasm v0.13.0, so no patch is needed
+for it.)
 
 `build.sh` applies them to a temporary clone of ffmpeg.wasm and builds from there. Nothing in this
 repo is patched; see [Where the patches apply](#where-the-patches-apply).
@@ -14,8 +17,8 @@ repo is patched; see [Where the patches apply](#where-the-patches-apply).
 
 Each file is an email in mbox format, made with `git format-patch`:
 
-- **Header** (`From`, `Date`, `Subject`): the commit's author and title. `[PATCH 1/3]` means patch 1
-  of 3. `From 0000…` is a placeholder for the commit hash, written with `--zero-commit` so the file
+- **Header** (`From`, `Date`, `Subject`): the commit's author and title. `[PATCH 1/2]` means patch 1
+  of 2. `From 0000…` is a placeholder for the commit hash, written with `--zero-commit` so the file
   doesn't depend on a local commit.
 - **Commit message**: the explanation, up to the `---` line.
 - **Diffstat**: how many lines each file changes. Informational only.
@@ -35,35 +38,14 @@ change them only in the temporary clone that `build.sh` makes.
 
 `build.sh`:
 
-1. clones ffmpeg.wasm into a temporary directory and checks out `f876f907`;
+1. clones ffmpeg.wasm into a temporary directory and checks out `446408e7` (`v0.13.0`);
 2. runs `git apply` on each patch, in order, which edits that clone's `Dockerfile` and `build/*.sh`;
 3. runs `make prd` and `make prd-mt`, which run `docker buildx build` on the clone's patched `Dockerfile`;
 4. copies the resulting `ffmpeg-core.js` and `.wasm` files into `../st/` and `../mt/`, and deletes the clone.
 
 So the patched `Dockerfile` and the new `build/*.sh` scripts exist only during the build.
 
-## 0001: dav1d (AV1 decoding)
-
-**Why:** FFmpeg's own AV1 decoder hands frames to a hardware decoder, which WebAssembly doesn't
-have, so AV1 input failed with `Failed to get pixel format`. dav1d decodes AV1 in software.
-
-**Files:** `Dockerfile` (changed) and `build/dav1d.sh` (new).
-
-Key changes to the `Dockerfile`:
-
-- A new stage, `dav1d-builder`, based on `emsdk-base`. It installs `meson` and `ninja-build`, which
-  dav1d uses, fetches dav1d 1.2.1 with `ADD` from GitHub, and runs `build/dav1d.sh`.
-- `COPY --from=dav1d-builder` brings dav1d's installed files into the `ffmpeg-base` stage, where
-  FFmpeg is configured and built.
-- `--enable-libdav1d` is added to FFmpeg's configure flags.
-- `-ldav1d` is added to `FFMPEG_LIBS`, the libraries linked into the core.
-
-`build/dav1d.sh` builds dav1d with Meson, using a cross file that tells Meson to use Emscripten's
-compilers. Its `to_list` function turns `-O3 -msimd128` into the quoted list Meson's cross-file
-syntax needs. The Meson options turn off assembly (dav1d's assembly is x86 and Arm only) and the
-tools, tests and examples.
-
-## 0002: SVT-AV1 (AV1 encoding, multi-threaded core)
+## 0001: SVT-AV1 (AV1 encoding, multi-threaded core)
 
 **Why:** SVT-AV1 is a second AV1 encoder. It's usually faster than libaom on native machines, but in
 WebAssembly it always uses threads, so it's only built into the multi-threaded core.
@@ -76,7 +58,7 @@ Key changes to the `Dockerfile`:
 - `${FFMPEG_MT:+--enable-libsvtav1}` in FFmpeg's configure flags. The shell expression adds the
   flag only when `FFMPEG_MT` is set and not empty. ffmpeg.wasm's `Makefile` sets it in the
   `build-mt` target, so the single-threaded core doesn't get SVT-AV1.
-- `${FFMPEG_MT:+-lSvtAv1Enc}` in both link commands, for the same reason.
+- `${FFMPEG_MT:+-lSvtAv1Enc}` in `FFMPEG_LIBS`, for the same reason.
 
 `build/svtav1.sh` builds only the encoder library, in portable C:
 
@@ -91,10 +73,10 @@ Key changes to the `Dockerfile`:
 - The `grep -q` lines stop the build if any of those edits didn't apply, for example after a
   version change.
 
-The converter runs SVT-AV1 with `-svtav1-params lp=1`. With more threads, SVT-AV1 starts more
-workers than the core's pool of 32 web workers, and waits forever at the first frame.
+The converter runs SVT-AV1 with `-svtav1-params lp=1` so it stays within the core's fixed pool of
+web workers.
 
-## 0003: libaom (AV1 encoding, both cores)
+## 0002: libaom (AV1 encoding, both cores)
 
 **Why:** libaom is the reference AV1 encoder, and it works without threads. In our benchmark in the
 browser, its realtime mode gave a better quality-for-time trade-off than SVT-AV1 (see the vendor
@@ -110,7 +92,7 @@ Key changes to the `Dockerfile`:
 - `--enable-libaom` and `--disable-decoder=libaom_av1` are added to FFmpeg's configure. The second
   flag stops FFmpeg from building its wrapper for libaom's decoder, which isn't needed because dav1d
   decodes AV1.
-- `-laom` is added to the link libraries.
+- `-laom` is added to `FFMPEG_LIBS`.
 
 Changes to `build/aom.sh`:
 
@@ -126,7 +108,7 @@ with `git log -p`, `git show`, or any Git client:
 
 ```sh
 git clone https://github.com/ffmpegwasm/ffmpeg.wasm.git && cd ffmpeg.wasm
-git checkout -b patches f876f907c7e9b9bf51d4ed0b913a855a63ae63fc
+git checkout -b patches 446408e72652486ca7f759ee777440e93cc81d40
 git am /path/to/av-converter/vendor/ffmpeg-core/patches/*.patch
 ```
 

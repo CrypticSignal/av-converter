@@ -6,22 +6,16 @@ imports them, and Vite bundles them as content-hashed assets.
 
 ## Why they're built from source
 
-The latest npm release of the cores (0.12.10, January 2025) uses Emscripten's default 64 KB stack.
-libopus needs more than that, so encoding to Opus fails with
-`RuntimeError: memory access out of bounds`, for example for stereo audio at the default compression
-level, or at 16 kbps. ffmpeg.wasm fixed this in
-[ffmpegwasm/ffmpeg.wasm#824](https://github.com/ffmpegwasm/ffmpeg.wasm/pull/824) (a 5 MB stack),
-merged in April 2025, but hasn't published a release with it.
-
-The npm cores also can't decode AV1 at all: FFmpeg's own AV1 decoder only hands frames to a
-hardware decoder, which WebAssembly doesn't have, so converting AV1 video fails with
-`Failed to get pixel format`. Nor can they encode AV1.
+`@ffmpeg/core` and `@ffmpeg/core-mt` 0.13.0 (December 2026) upgrade to FFmpeg 9 (`n9.0.2`) and
+Emscripten 6 (`6.0.10`), and now include both the 5 MB stack fix for libopus and `dav1d` 1.5.4 for
+AV1 decoding. However, they still do not include an AV1 encoder.
 
 These files are upstream's own production builds (`make prd` and `make prd-mt`) of ffmpeg.wasm
-commit [`f876f90`](https://github.com/ffmpegwasm/ffmpeg.wasm/commit/f876f907c7e9b9bf51d4ed0b913a855a63ae63fc)
-(September 2025), with the patches in `patches/` applied (see below). Only the ES module files
-are kept, as that's all the app uses. The JavaScript API is the same as 0.12.10's, so they work with
-`@ffmpeg/ffmpeg` 0.12.x.
+[`v0.13.0`](https://github.com/ffmpegwasm/ffmpeg.wasm/releases/tag/v0.13.0) (commit
+[`446408e`](https://github.com/ffmpegwasm/ffmpeg.wasm/commit/446408e72652486ca7f759ee777440e93cc81d40),
+December 2026), with the patches in `patches/` applied (see below). Only the ES module files are
+kept, as that's all the app uses (0.13 no longer produces a separate `ffmpeg-core.worker.js`). The
+JavaScript API is the same as 0.13.0's, so they work with `@ffmpeg/ffmpeg` 0.13.x.
 
 Like the npm packages, the cores are built with `--enable-gpl` and are licensed under the GPL (v2 or
 later).
@@ -31,13 +25,11 @@ later).
 The changes to ffmpeg.wasm are kept here as a series of patches applied to the pinned upstream
 commit, rather than in a fork of it. Each patch is one change, with a message explaining it (made
 with `git format-patch`), so each can be reviewed, updated, dropped or sent upstream on its own.
-They add three libraries to ffmpeg.wasm's Docker build, each built by a script in `build/` and
-enabled in FFmpeg's configure. FFmpeg is still n5.1.4, which supports all three.
+They add two AV1 encoding libraries to ffmpeg.wasm's Docker build, each built by a script in
+`build/` and enabled in FFmpeg's configure (FFmpeg `n9.0.2` supports both, and upstream already
+builds `dav1d` 1.5.4 to decode AV1).
 
-1. **`0001-Build-dav1d-to-decode-AV1.patch`**:
-   [dav1d](https://github.com/videolan/dav1d) 1.2.1 (`--enable-libdav1d`) decodes AV1, in both
-   cores.
-2. **`0002-Build-SVT-AV1-to-encode-AV1-in-the-multi-threaded-co.patch`**:
+1. **`0001-Build-SVT-AV1-to-encode-AV1-in-the-multi-threaded-co.patch`**:
    [SVT-AV1](https://gitlab.com/AOMediaCodec/SVT-AV1) 1.2.1 (`--enable-libsvtav1`) encodes AV1, in
    the multi-threaded core only: it always encodes with threads, and doesn't link without them. Its
    build script makes two changes to its source for WebAssembly:
@@ -46,11 +38,10 @@ enabled in FFmpeg's configure. FFmpeg is still n5.1.4, which supports all three.
      `EbErrorType`. Native code tolerates the mismatch, but in WebAssembly calling a function
      through the wrong signature traps.
 
-   The converter runs it with `-svtav1-params lp=1`. With more threads, SVT-AV1 starts more than
-   the core's fixed pool of web workers and waits forever at the first frame. Limited to that, and
-   without SIMD, it's slower than libaom here for the same quality (see below), but it's offered as
-   a choice.
-3. **`0003-Build-libaom-to-encode-AV1.patch`**:
+   The converter runs it with `-svtav1-params lp=1` so it stays within the core's fixed pool of web
+   workers. Limited to that, and without SIMD, it's slower than libaom here for the same quality
+   (see below), but it's offered as a choice.
+2. **`0002-Build-libaom-to-encode-AV1.patch`**:
    [libaom](https://aomedia.googlesource.com/aom) 3.9.1 (`--enable-libaom`) encodes AV1, in both
    cores. It's downloaded as the official release tarball, pinned by its SHA-256 checksum (its
    contents match the `v3.9.1` tag). ffmpeg.wasm already had a build script for it, `build/aom.sh`,
@@ -72,13 +63,13 @@ enabled in FFmpeg's configure. FFmpeg is still n5.1.4, which supports all three.
 A line-by-line walkthrough of the patches, and of how they apply, is in
 [`patches/README.md`](patches/README.md).
 
-The patches make the single-threaded core 38.0 MB (from 32.2 MB: dav1d 0.6 MB, libaom 5.1 MB) and
-the multi-threaded core 41.8 MB (from 32.7 MB: SVT-AV1 adds about 4.2 MB more).
+The built cores are 38.5 MB (single-threaded, ~13.0 MB gzipped) and 39.4 MB (multi-threaded,
+~12.8 MB gzipped).
 
 ## Rebuilding
 
-Once ffmpeg.wasm publishes a release with the Opus fix and AV1 support, these files can be deleted
-in favour of the npm packages again. Until then, to rebuild (e.g. to pick up a newer upstream
+Once ffmpeg.wasm publishes a release with AV1 encoding support, these files can be deleted in
+favour of the npm packages again. Until then, to rebuild (e.g. to pick up a newer upstream
 commit), run this with Docker and buildx installed:
 
 ```bash
@@ -95,10 +86,10 @@ or rebase them, and export them again:
 
 ```bash
 git clone https://github.com/ffmpegwasm/ffmpeg.wasm.git && cd ffmpeg.wasm
-git checkout -b patches f876f907c7e9b9bf51d4ed0b913a855a63ae63fc
+git checkout -b patches 446408e72652486ca7f759ee777440e93cc81d40
 git am /path/to/av-converter/vendor/ffmpeg-core/patches/*.patch
 # ... edit and commit, or: git rebase <newer commit>
-git format-patch --zero-commit --no-signature -o /tmp/new-patches f876f907c7e9b9bf51d4ed0b913a855a63ae63fc..patches
+git format-patch --zero-commit --no-signature -o /tmp/new-patches 446408e72652486ca7f759ee777440e93cc81d40..patches
 ```
 
 Then, in the av-converter repo, delete the old `.patch` files in `patches/` and copy in the new ones

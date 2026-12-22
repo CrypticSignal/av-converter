@@ -1,7 +1,7 @@
 From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
 From: av-converter <av-converter@users.noreply.github.com>
-Date: Sun, 8 Nov 2026 03:47:13 +0000
-Subject: [PATCH 2/3] Build SVT-AV1 to encode AV1 in the multi-threaded core
+Date: Tue, 22 Dec 2026 03:19:18 +0000
+Subject: [PATCH 1/2] Build SVT-AV1 to encode AV1 in the multi-threaded core
 
 SVT-AV1 1.2.1 is built as an encoder library in portable C, and enabled with
 --enable-libsvtav1 in the multi-threaded core only: it always encodes with
@@ -14,20 +14,19 @@ Its build script changes two things for WebAssembly:
   defined returning EbErrorType. Native code tolerates that, but in WebAssembly
   a call through the wrong signature traps. The callers ignore the result.
 
-With more than one logical processor (-svtav1-params lp=1), SVT-AV1 starts
-more threads than the core's pool of 32 web workers and waits forever at the
-first frame, so it must be run with lp=1.
+With more than one logical processor (-svtav1-params lp=1), SVT-AV1 can exceed
+the core's fixed pool of web workers, so it is run with lp=1.
 ---
- Dockerfile      | 17 ++++++++++++++---
+ Dockerfile      | 14 ++++++++++++--
  build/svtav1.sh | 42 ++++++++++++++++++++++++++++++++++++++++++
- 2 files changed, 56 insertions(+), 3 deletions(-)
+ 2 files changed, 54 insertions(+), 2 deletions(-)
  create mode 100644 build/svtav1.sh
 
 diff --git a/Dockerfile b/Dockerfile
-index 844c84a..df387e8 100644
+index bbe2322..3f95610 100644
 --- a/Dockerfile
 +++ b/Dockerfile
-@@ -143,6 +143,14 @@ ADD https://github.com/videolan/dav1d.git#$DAV1D_BRANCH /src
+@@ -152,6 +152,14 @@ ADD https://code.videolan.org/videolan/dav1d.git#54706fc6bc0cdecab7e9593974a4039
  COPY build/dav1d.sh /src/build.sh
  RUN bash -x /src/build.sh
  
@@ -41,8 +40,8 @@ index 844c84a..df387e8 100644
 +
  # Base ffmpeg image with dependencies and source code populated.
  FROM emsdk-base AS ffmpeg-base
- RUN embuilder build sdl2 sdl2-mt
-@@ -158,6 +166,7 @@ COPY --from=libwebp-builder $INSTALL_DIR $INSTALL_DIR
+ # n9.0.2
+@@ -167,6 +175,7 @@ COPY --from=libwebp-builder $INSTALL_DIR $INSTALL_DIR
  COPY --from=libass-builder $INSTALL_DIR $INSTALL_DIR
  COPY --from=zimg-builder $INSTALL_DIR $INSTALL_DIR
  COPY --from=dav1d-builder $INSTALL_DIR $INSTALL_DIR
@@ -50,31 +49,25 @@ index 844c84a..df387e8 100644
  
  # Build ffmpeg
  FROM ffmpeg-base AS ffmpeg-builder
-@@ -177,7 +186,8 @@ RUN bash -x /src/build.sh \
-       --enable-libfribidi \
+@@ -187,7 +196,8 @@ RUN bash -x /src/build.sh \
+       --enable-libharfbuzz \
        --enable-libass \
        --enable-libzimg \
 -      --enable-libdav1d
 +      --enable-libdav1d \
 +      ${FFMPEG_MT:+--enable-libsvtav1}
  
- # Build ffmpeg.wasm
- FROM ffmpeg-builder AS ffmpeg-wasm-builder
-@@ -206,11 +216,12 @@ ENV FFMPEG_LIBS \
-       -lass \
-       -lzimg \
-       -ldav1d
-+# SVT-AV1 needs threads, so it's only linked into the multi-threaded core.
- RUN mkdir -p /src/dist/umd && bash -x /src/build.sh \
--      ${FFMPEG_LIBS} \
-+      ${FFMPEG_LIBS} ${FFMPEG_MT:+-lSvtAv1Enc} \
-       -o dist/umd/ffmpeg-core.js
- RUN mkdir -p /src/dist/esm && bash -x /src/build.sh \
--      ${FFMPEG_LIBS} \
-+      ${FFMPEG_LIBS} ${FFMPEG_MT:+-lSvtAv1Enc} \
-       -sEXPORT_ES6 \
-       -o dist/esm/ffmpeg-core.js
- 
+ # Build ffmpeg.wasm: patch FFmpeg's fftools (patches/ffmpeg) and link them
+ # with the libraries.
+@@ -197,7 +207,7 @@ RUN git apply /patches/*.patch
+ COPY src/green /src/src/green
+ COPY src/bind /src/src/bind
+ COPY build/ffmpeg-wasm.sh build.sh
+-ENV FFMPEG_LIBS="-lx264 ${FFMPEG_MT:+-lx265} -lvpx -lmp3lame -logg -ltheora -lvorbis -lvorbisenc -lvorbisfile -lopus -lz -lwebpmux -lwebp -lsharpyuv -lfreetype -lfribidi -lharfbuzz -lass -lzimg -ldav1d"
++ENV FFMPEG_LIBS="-lx264 ${FFMPEG_MT:+-lx265} -lvpx -lmp3lame -logg -ltheora -lvorbis -lvorbisenc -lvorbisfile -lopus -lz -lwebpmux -lwebp -lsharpyuv -lfreetype -lfribidi -lharfbuzz -lass -lzimg -ldav1d ${FFMPEG_MT:+-lSvtAv1Enc}"
+ # FFMPEG_JSPI=yes (with FFMPEG_ST=yes): the single-threaded core with JSPI,
+ # built next to it as ffmpeg-core-jspi.js.
+ ARG FFMPEG_JSPI
 diff --git a/build/svtav1.sh b/build/svtav1.sh
 new file mode 100644
 index 0000000..526bb88
