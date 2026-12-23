@@ -9,6 +9,8 @@ import SettingNote from './components/SettingNote';
 
 export type Codec = 'AAC' | 'AC3' | 'ALAC' | 'CAF' | 'DTS' | 'FLAC' | 'MKA' | 'MP3' | 'Opus' | 'Vorbis' | 'WAV';
 
+export type ImageFormat = 'png' | 'jpg' | 'webp' | 'gif';
+
 /**
  * Every setting on the page, for all formats. Each format reads only its own
  * (e.g. MP3 reads mp3Bitrate, mp3EncodingType and mp3VbrSetting). Values are strings
@@ -33,9 +35,12 @@ export interface FormatSettings {
   vorbisQuality: string;
   wavBitDepth: string;
 
-  // The "Video" output type (see videoEncoders.tsx).
-  /** 'audio' converts to one of FORMATS; 'video' re-encodes the video with one of VIDEO_ENCODERS. */
-  outputType: 'audio' | 'video';
+  // The "Video" and "Image" output types (see videoEncoders.tsx and ImageSettings.tsx).
+  /** 'audio' converts to one of FORMATS; 'video' uses VIDEO_ENCODERS; 'image' converts still images or captures a video frame. */
+  outputType: 'audio' | 'video' | 'image';
+  imageFormat: ImageFormat;
+  /** 1..100 quality for lossy image formats (JPEG, WebP). */
+  imageQuality: string;
   videoEncoder: string;
   /** The container's extension, e.g. 'mp4'. Ignored if the encoder can't be written to it. */
   videoContainer: string;
@@ -98,6 +103,8 @@ export const DEFAULT_SETTINGS: FormatSettings = {
   vorbisQuality: '6',
   wavBitDepth: '16',
   outputType: 'audio',
+  imageFormat: 'webp',
+  imageQuality: '82',
   videoEncoder: 'libx264',
   videoContainer: 'mp4',
   videoAudio: 'encode',

@@ -15,6 +15,7 @@ import type { OperationProgress } from '../utils/progress';
 import {
   allowsAllAudioTracks,
   createFFmpegArgs,
+  createImageArgs,
   createVideoArgs,
   videoHasAudio,
   type AudioTrack,
@@ -25,12 +26,14 @@ import { formatCommand } from '../utils/parseArgs';
 import { manualCommandArgs, videoThreadArgs } from '../utils/manualCommand';
 import { loadSettings, saveSettings } from '../utils/savedSettings';
 import { probeFile, type StreamInfo } from '../utils/probeFile';
-import { isVideoFile } from '../utils/isVideoFile';
+import { isImageFile, isVideoFile } from '../utils/isVideoFile';
+import { decodeHeifToPng, isHeifFile } from '../utils/heif';
 import { discardOutput, freeOutputSpace, removeAbandonedOutputs } from '../utils/outputStorage';
 import MediaInfoPanel, { type MediaInfoState } from '../components/MediaInfoPanel';
 import OutputPreview from '../components/OutputPreview';
 import { FORMATS, type Codec, type FormatSettings, type SetSetting } from '../formats';
 import { videoEncoderOf } from '../videoEncoders';
+import { ImageEncoderSettings, ImageFormatPicker } from '../components/ImageSettings';
 import { VideoEncoderSettings, VideoFormatPicker, useVideoAudioDefault } from '../components/VideoSettings';
 // General Components
 import Alert, { type AlertSeverity } from '../components/Alert';
@@ -111,9 +114,11 @@ const Homepage = (): React.JSX.Element => {
   const [chosenTrack, setChosenTrack] = useState<AudioTrack | null>(null);
   // The part of the file to convert, or null for all of it. Like the track, only for this file.
   const [trim, setTrim] = useState<Trim | null>(null);
-  // Visual edits for re-encoded video outputs, per file.
+  // Visual edits for re-encoded video and image outputs, per file.
   const [crop, setCrop] = useState<CropRect | null>(null);
   const [rotate, setRotate] = useState(0);
+  // Timestamp (in seconds) of the single video frame to capture when outputType === 'image'.
+  const [frameTime, setFrameTime] = useState(0);
   const [isConverting, setIsConverting] = useState(false);
 
   // Manual mode: the user types everything after `ffmpeg -i <input>` themselves.
@@ -203,9 +208,11 @@ const Homepage = (): React.JSX.Element => {
   const inputFilename = file?.name ?? '';
   // The selected format's entry in formats.tsx: its label, extension, args, Panel and flags.
   const format = FORMATS[codec];
-  // Whether the video is re-encoded with one of VIDEO_ENCODERS (see VideoSettings.tsx), rather
-  // than converting the audio.
+  // Whether the output is re-encoded/copied video, still image / frame capture, or audio.
+  const isImageInput = file !== undefined && isImageFile(file);
+  const isImage = settings.outputType === 'image';
   const isVideo = settings.outputType === 'video';
+  const isAudio = settings.outputType === 'audio';
   // The selected file's streams and duration, once ffprobe has read them.
   const probedInfo = mediaInfo?.status === 'ready' ? mediaInfo.info : undefined;
   const audioStreams = probedInfo
@@ -226,25 +233,42 @@ const Homepage = (): React.JSX.Element => {
   // this device's memory. (A browser that only says it has plenty of space, however large the
   // file, never gets the warning: outputSpace is then Infinity.) Keeping the video of a 600 MB MP4 in Chromium took about 3.8 times
   // the output's size in memory at the peak (see "File size and memory" in the README).
-  const largeForDevice = !manualMode && !isVideo && file !== undefined && keepsVideo
+  const largeForDevice = !manualMode && isAudio && file !== undefined && keepsVideo
     && file.size > outputSpace
     && deviceMemoryGB !== undefined && file.size > deviceMemoryGB * 1024 ** 3 / 4;
   // The audio track that will be converted: the user's choice, else all tracks for MKA and the
   // first track for every other format. "All" falls back to the first track if the user then
   // switches to a format that holds only one.
   const audioTrack: AudioTrack = chosenTrack === 'all' && !allowsAll ? 0
-    : chosenTrack ?? (!isVideo && format.allAudioTracks ? 'all' : 0);
-  // Offer trimming for any selected audio or video file.
+    : chosenTrack ?? (isAudio && format.allAudioTracks ? 'all' : 0);
+  // Offer preview/trim/crop step whenever a file is selected.
   const offersTrim = file !== undefined;
-  // Offer interactive crop & rotate for re-encoded video outputs (not stream copy).
-  const allowTransform = isVideo && hasVideoStream && videoEncoderOf(settings) !== 'copy';
-  // Use the video player when the input looks like video (or ffprobe found a video stream), else audio.
-  const trimMediaKind: 'video' | 'audio' = file && (videoStream !== undefined || (hasVideoStream && isVideoFile(file)))
-    ? 'video' : 'audio';
-  // The steps after "Pick a format" move down one when the Trim step is shown.
+  // Video-to-image captures a single frame at `frameTime` instead of trimming a range.
+  const frameCaptureMode = isImage && !isImageInput && hasVideoStream;
+  // Offer interactive crop & rotate for images and re-encoded video outputs (not stream copy).
+  const allowTransform = (isImage || (isVideo && videoEncoderOf(settings) !== 'copy')) && (isImageInput || hasVideoStream);
+  // Preview player kind for the selected input.
+  const trimMediaKind: 'video' | 'audio' | 'image' = isImageInput
+    ? 'image'
+    : file && (videoStream !== undefined || (hasVideoStream && isVideoFile(file)))
+      ? 'video' : 'audio';
+  const previewStepTitle = isImageInput
+    ? 'Crop & rotate (optional)'
+    : frameCaptureMode
+      ? 'Pick frame, crop & rotate'
+      : allowTransform
+        ? 'Trim, crop & rotate (optional)'
+        : 'Trim (optional)';
+  // The steps after "Pick a format" move down one when the preview/trim step is shown.
   const afterTrim = offersTrim ? 1 : 0;
   // Whether there's audio in the output to pick a track for.
-  const hasAudio = !isVideo || videoHasAudio(settings);
+  const hasAudio = isAudio || (isVideo && videoHasAudio(settings));
+  // Output type choices adapt to the input: still images only offer Image, while videos also offer frame capture.
+  const outputTypeOptions: readonly (readonly ['audio' | 'video' | 'image', string])[] = isImageInput
+    ? [['image', 'Image']]
+    : file && !hasVideoStream
+      ? [['audio', 'Audio'], ['video', 'Video']]
+      : [['audio', 'Audio'], ['video', 'Video'], ['image', file ? 'Image (frame)' : 'Image']];
   // Change one setting, e.g. update('mp3Bitrate', '256'). It copies the settings object
   // rather than editing it, because React only notices a change when it gets a new object.
   const update = useCallback<SetSetting>((key, value) => setSettings(previous => ({ ...previous, [key]: value })), []);
@@ -256,8 +280,8 @@ const Homepage = (): React.JSX.Element => {
   // Event handlers.
   // ---------------------------------------------------------------------------
 
-  /** Select `currentFile` as the active input and start probing it. */
-  const selectFile = (currentFile: File | undefined) => {
+  /** Select a browser-readable `currentFile` as the active input and start probing it. */
+  const activateFile = (currentFile: File | undefined) => {
     // Forget the previous file's information, track choice, and visual edits.
     probeToken.current = null;
     setMediaInfo(null);
@@ -265,11 +289,12 @@ const Homepage = (): React.JSX.Element => {
     setTrim(null);
     setCrop(null);
     setRotate(0);
+    setFrameTime(0);
     setFile(currentFile);
     if (!currentFile) return;
     setAlert(null);
-    // Default to converting the video for a video file, else to converting the audio.
-    update('outputType', isVideoFile(currentFile) ? 'video' : 'audio');
+    // Pick a sensible default output type for the chosen file.
+    update('outputType', isImageFile(currentFile) ? 'image' : isVideoFile(currentFile) ? 'video' : 'audio');
     // Suggest the input's name as the output name, e.g. "song.wav" -> "song".
     setOutputName(withoutExtension(currentFile.name));
     // Start downloading FFmpeg (about 12 MB compressed) while the user picks settings. If it fails,
@@ -288,6 +313,28 @@ const Homepage = (): React.JSX.Element => {
       info => { if (probeActive()) setMediaInfo({ status: 'ready', info }); },
       () => { if (probeActive()) setMediaInfo({ status: 'failed' }); },
     );
+  };
+
+  /** Select `currentFile`, decoding HEIC/HEIF images to PNG on demand first. */
+  const selectFile = (currentFile: File | undefined) => {
+    if (currentFile && isHeifFile(currentFile)) {
+      const token = {};
+      probeToken.current = token;
+      setAlert({ severity: 'info', message: 'Decoding HEIC image…' });
+      void decodeHeifToPng(currentFile).then(
+        decoded => { if (probeToken.current === token) activateFile(decoded); },
+        error => {
+          if (probeToken.current === token) {
+            setAlert({
+              severity: 'error',
+              message: `Could not decode HEIC image: ${error instanceof Error ? error.message : String(error)}`,
+            });
+          }
+        },
+      );
+      return;
+    }
+    activateFile(currentFile);
   };
 
   /** Called when a file is picked or dropped. */
@@ -348,24 +395,33 @@ const Homepage = (): React.JSX.Element => {
       const activeTrim = offersTrim ? trim ?? undefined : undefined;
       ({ ffmpegArgs, outputFilename } = manualMode
         ? manualCommandArgs(file.name, manualCommandInput)
-        : isVideo
-          ? createVideoArgs(
-              file.name,
-              settings,
-              outputName.trim(),
-              audioTrack,
-              videoThreadArgs(),
-              activeTrim,
-              {
-                crop: allowTransform ? crop : null,
-                rotate: allowTransform ? rotate : 0,
-                width: videoStream?.width,
-                height: videoStream?.height,
-                fps: videoStream?.fps,
-                duration: probedInfo?.duration,
-              },
-            )
-          : createFFmpegArgs(file.name, codec, effectiveSettings, outputName.trim(), audioTrack, activeTrim));
+        : isImage
+          ? createImageArgs(file.name, settings, outputName.trim(), {
+              isVideoInput: !isImageInput,
+              frameTime: frameCaptureMode ? frameTime : undefined,
+              crop: allowTransform ? crop : null,
+              rotate: allowTransform ? rotate : 0,
+              width: videoStream?.width,
+              height: videoStream?.height,
+            })
+          : isVideo
+            ? createVideoArgs(
+                file.name,
+                settings,
+                outputName.trim(),
+                audioTrack,
+                videoThreadArgs(),
+                activeTrim,
+                {
+                  crop: allowTransform ? crop : null,
+                  rotate: allowTransform ? rotate : 0,
+                  width: videoStream?.width,
+                  height: videoStream?.height,
+                  fps: videoStream?.fps,
+                  duration: probedInfo?.duration,
+                },
+              )
+            : createFFmpegArgs(file.name, codec, effectiveSettings, outputName.trim(), audioTrack, activeTrim));
     } catch (error) {
       setAlert({ severity: 'error', message: (error as Error).message });
       return;
@@ -390,11 +446,10 @@ const Homepage = (): React.JSX.Element => {
       file,
       ffmpegArgs,
       outputFilename,
-      // A manual command might change the output's length (e.g. by trimming), so the
-      // input's duration can't be used to show a percentage.
-      knownTimeline: !manualMode,
+      // Manual commands and single-image outputs don't have a meaningful duration percentage.
+      knownTimeline: !manualMode && !isImage,
       // When trimmed, a percentage is of the trimmed part.
-      outputDuration: !manualMode && offersTrim && trim ? trim.end - trim.start : undefined,
+      outputDuration: !manualMode && !isImage && offersTrim && trim ? trim.end - trim.start : undefined,
       isActive,
       onAlert: (severity, message) => setAlert({ severity, message }),
       onStatus: setStatus,
@@ -444,7 +499,7 @@ const Homepage = (): React.JSX.Element => {
           <span className="gradient-text">Audio / Video</span> Converter
         </h1>
         <p className="mt-4 text-slate-400 max-w-lg mx-auto">
-          Convert audio and video right in your browser. Fast, private, and your file is not uploaded.
+          Convert audio, video and images right in your browser. Fast, private, and your file is not uploaded.
         </p>
         <div className="mt-5 flex items-center justify-center gap-2 text-xs">
           <a href="https://ffmpeg.org/" target="_blank" rel="noreferrer"
@@ -465,7 +520,7 @@ const Homepage = (): React.JSX.Element => {
           {/* File picker, and the file's duration and streams once ffprobe has read them. */}
           <Step n={1} title="Choose a file">
             <FileInput onFile={onFile} filename={inputFilename} disabled={isConverting} />
-            {mediaInfo && <MediaInfoPanel state={mediaInfo} />}
+            {mediaInfo && <MediaInfoPanel state={mediaInfo} showNoAudioWarning={!isImage && !isImageInput} />}
             <div className="mt-4 text-left">
               <label className="inline-flex cursor-pointer items-center gap-2.5 text-sm text-slate-300 hover:text-white">
                 <input type="checkbox" className="checkbox" checked={manualMode}
@@ -496,12 +551,15 @@ const Homepage = (): React.JSX.Element => {
             // Normal mode: choose a format and its settings.
             <>
               <Step n={2} title="Pick a format">
-                {/* Audio: convert to one of FORMATS. Video: re-encode the video with one of VIDEO_ENCODERS. */}
-                <ChoiceGroup ariaLabel="Output type" name="output_type" value={settings.outputType}
-                  onChange={value => update('outputType', value)}
-                  options={[['audio', 'Audio'], ['video', 'Video']]} className="mt-0 mb-4" />
+                {outputTypeOptions.length > 1 && (
+                  <ChoiceGroup ariaLabel="Output type" name="output_type" value={settings.outputType}
+                    onChange={value => update('outputType', value)}
+                    options={outputTypeOptions} className="mt-0 mb-4" />
+                )}
 
-                {isVideo ? <VideoFormatPicker settings={settings} set={update} /> : (
+                {isImage ? <ImageFormatPicker settings={settings} set={update} /> : isVideo ? (
+                  <VideoFormatPicker settings={settings} set={update} />
+                ) : (
                   // "Desired format" dropdown, with one option per entry in FORMATS, e.g. ['MP3', 'MP3 (.mp3)'].
                   <SelectField id="codecs" label="Desired format" value={codec}
                     onChange={value => setCodec(value as Codec)}
@@ -509,17 +567,20 @@ const Homepage = (): React.JSX.Element => {
                 )}
 
                 {/* For video, the track picker is in the Audio subsection of "Encoder settings" instead. */}
-                {!isVideo && audioTrackPicker}
+                {isAudio && audioTrackPicker}
               </Step>
 
-              {/* Trim (for any audio/video file), plus interactive crop & rotate for re-encoded video. */}
+              {/* Preview, trim / frame picker, and interactive crop & rotate. */}
               {offersTrim && (
-                <Step n={3} title={allowTransform ? 'Trim, crop & rotate (optional)' : 'Trim (optional)'}>
+                <Step n={3} title={previewStepTitle}>
                   <VideoTrimmer
                     file={file}
                     mediaKind={trimMediaKind}
                     trim={trim}
                     onChange={setTrim}
+                    frameCaptureMode={frameCaptureMode}
+                    frameTime={frameTime}
+                    onFrameTimeChange={setFrameTime}
                     duration={probedInfo?.duration}
                     width={videoStream?.width}
                     height={videoStream?.height}
@@ -536,18 +597,20 @@ const Homepage = (): React.JSX.Element => {
               )}
 
               <Step n={3 + afterTrim} title="Encoder settings">
-                {isVideo
-                  ? <VideoEncoderSettings
-                      settings={settings}
-                      set={update}
-                      audioTrackPicker={audioTrackPicker}
-                      hasDuration={Boolean(trim || probedInfo?.duration)}
-                    />
-                  : <format.Panel settings={settings} set={update} />}
+                {isImage
+                  ? <ImageEncoderSettings settings={settings} set={update} />
+                  : isVideo
+                    ? <VideoEncoderSettings
+                        settings={settings}
+                        set={update}
+                        audioTrackPicker={audioTrackPicker}
+                        hasDuration={Boolean(trim || probedInfo?.duration)}
+                      />
+                    : <format.Panel settings={settings} set={update} />}
 
                 {/* Options every format shares, shown only where they apply. */}
                 {/* Keep the input's video: only for formats that can go into a video file (keepVideo). */}
-                {!isVideo && format.keepVideo && hasVideoStream && (
+                {isAudio && format.keepVideo && hasVideoStream && (
                   <div>
                     <YesNoRadio name="keep_video" label="Output" value={settings.isKeepVideo}
                       onChange={value => update('isKeepVideo', value)}
@@ -556,7 +619,7 @@ const Homepage = (): React.JSX.Element => {
                 )}
 
                 {/* Downmix to stereo, when the audio is encoded rather than copied. */}
-                {!isVideo && !format.copiesAudio && <DownmixControl stereoOnly={Boolean(format.stereoOnly)}
+                {isAudio && !format.copiesAudio && <DownmixControl stereoOnly={Boolean(format.stereoOnly)}
                   value={settings.downmixToStereo} onChange={value => update('downmixToStereo', value)} />}
               </Step>
 

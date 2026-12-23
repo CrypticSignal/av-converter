@@ -15,7 +15,7 @@ const STREAM_COLOURS: Record<string, string> = {
 };
 
 /** The selected file's duration, container and streams, as read by ffprobe. */
-const MediaInfoPanel = ({ state }: { state: MediaInfoState }) => {
+const MediaInfoPanel = ({ state, showNoAudioWarning = true }: { state: MediaInfoState; showNoAudioWarning?: boolean }) => {
   if (state.status === 'loading') {
     return (
       <p className="mt-4 text-sm text-slate-400 flex items-center justify-center gap-2">
@@ -25,7 +25,7 @@ const MediaInfoPanel = ({ state }: { state: MediaInfoState }) => {
     );
   }
   if (state.status === 'failed') {
-    return <p className="mt-4 text-sm text-slate-400">Couldn't read this file's information.</p>;
+    return <p className="mt-4 text-sm text-slate-400">Couldn&apos;t read this file&apos;s information.</p>;
   }
   const { duration, format, streams } = state.info;
   return (
@@ -50,7 +50,7 @@ const MediaInfoPanel = ({ state }: { state: MediaInfoState }) => {
           ))}
         </ul>
       )}
-      {streams.length > 0 && !streams.some(stream => stream.type === 'audio') && (
+      {showNoAudioWarning && streams.length > 0 && !streams.some(stream => stream.type === 'audio') && (
         <p className="mt-3 text-amber-300">This file has no audio stream to convert.</p>
       )}
     </section>

@@ -1,5 +1,5 @@
 import { describe, expect, it } from 'vitest';
-import { createFFmpegArgs, createVideoArgs, sanitizeFilename, STEREO_AT_MOST, type AudioTrack } from './createFFmpegArgs';
+import { createFFmpegArgs, createImageArgs, createVideoArgs, sanitizeFilename, STEREO_AT_MOST, type AudioTrack } from './createFFmpegArgs';
 import { CONTAINERS, VIDEO_ENCODERS } from '../videoEncoders';
 import { DEFAULT_SETTINGS, type Codec, type FormatSettings } from '../formats';
 
@@ -400,5 +400,46 @@ describe('video encoders', () => {
       .toEqual(['-ss', '10.5', '-i', 'song.wav', '-t', '14.5', '-map', '0:a:0', '-c:a', 'libmp3lame', '-b:a', '192k', ...STEREO_AT_MOST, 'clip.mp3']);
     expect(createFFmpegArgs('movie.mkv', 'FLAC', { ...DEFAULT_SETTINGS, isKeepVideo: true }, 'clip', 0, { start: 3, end: 8 }).ffmpegArgs.slice(0, 8))
       .toEqual(['-fflags', '+genpts', '-ss', '3', '-i', 'movie.mkv', '-t', '5']);
+  });
+});
+
+describe('image conversion and frame capture', () => {
+  it('converts still images to WebP, JPEG, PNG, and GIF with quality and filters', () => {
+    expect(createImageArgs('photo.png', { ...DEFAULT_SETTINGS, imageFormat: 'webp', imageQuality: '90', videoWidth: '50%' }, 'out'))
+      .toEqual({
+        outputFilename: 'out.webp',
+        ffmpegArgs: ['-i', 'photo.png', '-vf', 'scale=trunc(iw*0.5/2)*2:-2', '-quality', '90', 'out.webp'],
+      });
+    expect(createImageArgs('photo.png', { ...DEFAULT_SETTINGS, imageFormat: 'jpg', imageQuality: '100' }, 'out'))
+      .toEqual({
+        outputFilename: 'out.jpg',
+        ffmpegArgs: ['-i', 'photo.png', '-q:v', '2', 'out.jpg'],
+      });
+    expect(createImageArgs('photo.webp', { ...DEFAULT_SETTINGS, imageFormat: 'png' }, 'out'))
+      .toEqual({
+        outputFilename: 'out.png',
+        ffmpegArgs: ['-i', 'photo.webp', 'out.png'],
+      });
+    expect(createImageArgs('photo.png', { ...DEFAULT_SETTINGS, imageFormat: 'gif' }, 'out').ffmpegArgs)
+      .toEqual(['-i', 'photo.png', '-vf', 'split[a][b];[a]palettegen[p];[b][p]paletteuse', 'out.gif']);
+  });
+
+  it('captures a single frame from a video at frameTime with rotate and crop', () => {
+    expect(createImageArgs(
+      'clip.mp4',
+      { ...DEFAULT_SETTINGS, imageFormat: 'png' },
+      'frame',
+      {
+        isVideoInput: true,
+        frameTime: 12.345,
+        rotate: 90,
+        crop: { x: 0, y: 0, w: 0.5, h: 0.5 },
+        width: 1920,
+        height: 1080,
+      },
+    )).toEqual({
+      outputFilename: 'frame.png',
+      ffmpegArgs: ['-ss', '12.345', '-i', 'clip.mp4', '-vf', 'transpose=1,crop=540:960:0:0', '-frames:v', '1', 'frame.png'],
+    });
   });
 });
