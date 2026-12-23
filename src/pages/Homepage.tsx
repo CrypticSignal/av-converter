@@ -39,7 +39,7 @@ import {
 import MediaInfoPanel, { type MediaInfoState } from '../components/MediaInfoPanel';
 import OutputPreview from '../components/OutputPreview';
 import { FORMATS, type Codec, type FormatSettings, type SetSetting } from '../formats';
-import { videoEncoderOf } from '../videoEncoders';
+import { originalContainerOf, videoEncoderOf } from '../videoEncoders';
 import { ImageEncoderSettings, ImageFormatPicker } from '../components/ImageSettings';
 import { VideoEncoderSettings, VideoFormatPicker, useVideoAudioDefault } from '../components/VideoSettings';
 // General Components
@@ -328,11 +328,13 @@ const Homepage = (): React.JSX.Element => {
   // False when ffprobe found no video stream: then "Keep the video" isn't offered and the
   // conversion behaves as if "I want an audio file" is selected.
   const hasVideoStream = !(probedInfo && !videoStream);
+  const isVideoInput = !isImageInput && Boolean(file && (videoStream !== undefined || (hasVideoStream && isVideoFile(file))));
+  const originalContainer = isVideoInput ? originalContainerOf(file?.name) : undefined;
   const keepsVideo = Boolean(format.keepVideo && settings.isKeepVideo && hasVideoStream);
   // Settings with that applied, for working out the arguments.
   const effectiveSettings = hasVideoStream || !settings.isKeepVideo ? settings : { ...settings, isKeepVideo: false };
   // Whether the output can hold every audio track (MKA, or when keeping the video).
-  const allowsAll = allowsAllAudioTracks(codec, effectiveSettings, file?.name);
+  const allowsAll = allowsAllAudioTracks(codec, effectiveSettings, isVideo && !isVideoInput ? undefined : file?.name);
   // Keeping the video makes the output about as large as the input. The converted file is
   // written to disk, in the browser's private storage, so its size doesn't matter to memory.
   // But where the browser can't keep it there, or says it hasn't the space for it (as in a
@@ -371,7 +373,7 @@ const Homepage = (): React.JSX.Element => {
   // Preview player kind for the selected input.
   const trimMediaKind: 'video' | 'audio' | 'image' = isImageInput
     ? 'image'
-    : file && (videoStream !== undefined || (hasVideoStream && isVideoFile(file)))
+    : isVideoInput
       ? 'video' : 'audio';
   const previewStepTitle = isImageInput
     ? 'Crop & rotate (optional)'
@@ -390,7 +392,7 @@ const Homepage = (): React.JSX.Element => {
   // The steps after "Pick a format" move down one when the preview/trim step is shown.
   const afterTrim = offersTrim ? 1 : 0;
   // Whether there's audio in the output to pick a track for.
-  const hasAudio = isAudio || (isVideo && videoHasAudio(settings));
+  const hasAudio = isAudio || (isVideo && videoHasAudio(settings, originalContainer));
   // Output type choices adapt to the input: still images only offer Image, while videos also offer frame capture.
   const outputTypeOptions: readonly (readonly ['audio' | 'video' | 'image', string])[] = isImageInput
     ? [['image', 'Image']]
@@ -402,7 +404,7 @@ const Homepage = (): React.JSX.Element => {
   const update = useCallback<SetSetting>((key, value) => setSettings(previous => ({ ...previous, [key]: value })), []);
 
   // Picking a video container sets its default audio handling.
-  useVideoAudioDefault(settings, update);
+  useVideoAudioDefault(settings, update, originalContainer);
 
   // Live FFmpeg command preview computed reactively from the current UI settings.
   const livePreview = (() => {
@@ -453,6 +455,7 @@ const Homepage = (): React.JSX.Element => {
         settings: effectiveSettings,
         hasVideoStream,
         isImageInput,
+        originalContainer,
         duration: probedInfo?.duration,
         width: videoStream?.width,
         height: videoStream?.height,
@@ -1016,7 +1019,7 @@ const Homepage = (): React.JSX.Element => {
                 )}
 
                 {isImage ? <ImageFormatPicker settings={settings} set={update} /> : isVideo ? (
-                  <VideoFormatPicker settings={settings} set={update} />
+                  <VideoFormatPicker settings={settings} set={update} originalContainer={originalContainer} />
                 ) : (
                   // "Desired format" dropdown, with one option per entry in FORMATS, e.g. ['MP3', 'MP3 (.mp3)'].
                   <SelectField id="codecs" label="Desired format" value={codec}
@@ -1085,6 +1088,7 @@ const Homepage = (): React.JSX.Element => {
                     ? <VideoEncoderSettings
                         settings={settings}
                         set={update}
+                        originalContainer={originalContainer}
                         audioTrackPicker={audioTrackPicker}
                         hasDuration={Boolean(effectiveTrim || probedInfo?.duration)}
                       />

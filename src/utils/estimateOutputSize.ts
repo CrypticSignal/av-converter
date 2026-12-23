@@ -2,6 +2,7 @@ import { FORMATS, type Codec, type FormatSettings } from '../formats';
 import {
   CONTAINERS,
   VIDEO_ENCODERS,
+  type Container,
   videoAudioEncodingOf,
   videoContainerOf,
   videoEncoderOf,
@@ -20,6 +21,7 @@ export interface EstimateInput {
   settings: FormatSettings;
   hasVideoStream: boolean;
   isImageInput: boolean;
+  originalContainer?: Container;
   duration?: number;
   width?: number;
   height?: number;
@@ -102,13 +104,13 @@ const resolveOutputDimensions = (
 };
 
 /** Estimate audio track bytes inside a Video output. */
-const estimateVideoAudioBytes = (settings: FormatSettings, clipDuration: number): number => {
-  if (!videoHasAudio(settings)) return 0;
-  const container = CONTAINERS[videoContainerOf(settings)];
+const estimateVideoAudioBytes = (settings: FormatSettings, clipDuration: number, originalContainer?: Container): number => {
+  if (!videoHasAudio(settings, originalContainer)) return 0;
+  const container = CONTAINERS[videoContainerOf(settings, originalContainer)];
   if (settings.videoAudio === 'copy' && !container.noAudioCopy) {
     return Math.round((160 * 1000 * Math.max(clipDuration, 0.5)) / 8);
   }
-  const encoding = videoAudioEncodingOf(settings);
+  const encoding = videoAudioEncodingOf(settings, originalContainer);
   if (!encoding) return 0;
   if (encoding.format === 'PCM') {
     const bitDepth = Number(settings.wavBitDepth) || 16;
@@ -209,10 +211,10 @@ export const estimateOutputBytes = (input: EstimateInput): number | null => {
     return Math.max(2048, Math.round(w * h * gifFps * Math.max(clipDur, 0.5) * 0.14));
   }
 
-  const audioBytes = clipDur > 0 ? estimateVideoAudioBytes(settings, clipDur) : 0;
+  const audioBytes = clipDur > 0 ? estimateVideoAudioBytes(settings, clipDur, input.originalContainer) : 0;
 
   // Fixed-bitrate video encoders (e.g. wmv2, h263, etc.) expose -b:v directly.
-  const encoderArgs = encoder.args?.(settings) ?? [];
+  const encoderArgs = encoder.args?.(settings, videoContainerOf(settings, input.originalContainer)) ?? [];
   const bvIdx = encoderArgs.indexOf('-b:v');
   const bvMatch = bvIdx !== -1 ? encoderArgs[bvIdx + 1]?.match(/^(\d+)k$/i) : null;
   if (bvMatch && clipDur > 0) {

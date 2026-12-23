@@ -1,5 +1,5 @@
 import { FORMATS, type Codec, type FormatSettings } from '../formats';
-import { CONTAINERS, VIDEO_ENCODERS, type Container, containerHoldsAudio, videoAudioEncodingOf, videoContainerOf, videoEncoderOf } from '../videoEncoders';
+import { CONTAINERS, VIDEO_ENCODERS, type Container, containerHoldsAudio, originalContainerOf, videoAudioEncodingOf, videoContainerOf, videoEncoderOf } from '../videoEncoders';
 
 /**
  * The extension of the file that keeps the input's video: the input's own container, unless
@@ -36,11 +36,11 @@ const downmixArgs = (stereoOnly: boolean | undefined, downmixToStereo: boolean):
 export type AudioTrack = number | 'all';
 
 /** Whether a video output has audio: not when it's left out, or the container (e.g. GIF) can't hold any. */
-export const videoHasAudio = (settings: FormatSettings): boolean =>
-  settings.videoAudio !== 'none' && containerHoldsAudio(videoContainerOf(settings));
+export const videoHasAudio = (settings: FormatSettings, originalContainer?: Container): boolean =>
+  settings.videoAudio !== 'none' && containerHoldsAudio(videoContainerOf(settings, originalContainer));
 
-const videoAllowsAllAudioTracks = (settings: FormatSettings): boolean =>
-  videoHasAudio(settings) && !CONTAINERS[videoContainerOf(settings)].singleAudioTrack;
+const videoAllowsAllAudioTracks = (settings: FormatSettings, originalContainer?: Container): boolean =>
+  videoHasAudio(settings, originalContainer) && !CONTAINERS[videoContainerOf(settings, originalContainer)].singleAudioTrack;
 
 const audioAllowsAllAudioTracks = (codec: Codec, settings: FormatSettings, inputFilename?: string): boolean => {
   if (FORMATS[codec].allAudioTracks) return true;
@@ -55,7 +55,9 @@ const audioAllowsAllAudioTracks = (codec: Codec, settings: FormatSettings, input
  * (unless its container holds one track only), and a re-encoded video whose container allows it.
  */
 export const allowsAllAudioTracks = (codec: Codec, settings: FormatSettings, inputFilename?: string): boolean =>
-  settings.outputType === 'video' ? videoAllowsAllAudioTracks(settings) : audioAllowsAllAudioTracks(codec, settings, inputFilename);
+  settings.outputType === 'video'
+    ? videoAllowsAllAudioTracks(settings, originalContainerOf(inputFilename))
+    : audioAllowsAllAudioTracks(codec, settings, inputFilename);
 
 const checkAudioTrack = (audioTrack: AudioTrack, allowsAll: boolean) => {
   if (audioTrack === 'all' ? !allowsAll : !(Number.isSafeInteger(audioTrack) && audioTrack >= 0)) {
@@ -219,10 +221,10 @@ const withFilters = (encoderArgs: string[], filters: string[]): string[] => {
 };
 
 /** Estimate audio bitrate in kbps for target-size video bitrate budgeting. */
-const estimatedAudioKbps = (settings: FormatSettings, container: Container): number => {
-  if (!videoHasAudio(settings)) return 0;
+const estimatedAudioKbps = (settings: FormatSettings, container: Container, originalContainer?: Container): number => {
+  if (!videoHasAudio(settings, originalContainer)) return 0;
   if (settings.videoAudio === 'copy' && !CONTAINERS[container].noAudioCopy) return 128;
-  const encoding = videoAudioEncodingOf(settings);
+  const encoding = videoAudioEncodingOf(settings, originalContainer);
   if (!encoding) return 0;
   const bitrateIdx = encoding.args.indexOf('-b:a');
   if (bitrateIdx !== -1) {
@@ -272,21 +274,22 @@ export const createVideoArgs = (
   trim?: Trim,
   edits?: VideoEditOptions,
 ): { ffmpegArgs: string[]; outputFilename: string } => {
+  const originalContainer = originalContainerOf(inputFilename);
   const encoderName = videoEncoderOf(settings);
   const encoder = VIDEO_ENCODERS[encoderName];
-  const containerName = videoContainerOf(settings);
+  const containerName = videoContainerOf(settings, originalContainer);
   const container = CONTAINERS[containerName];
-  checkAudioTrack(audioTrack, videoAllowsAllAudioTracks(settings));
+  checkAudioTrack(audioTrack, videoAllowsAllAudioTracks(settings, originalContainer));
 
   const isCopy = encoderName === 'copy';
   // The first video stream. 'V' leaves out cover art, which isn't really video.
   const args = ['-map', '0:V:0'];
-  if (videoHasAudio(settings)) {
+  if (videoHasAudio(settings, originalContainer)) {
     // '?' allows inputs without audio.
     args.push('-map', audioTrack === 'all' ? '0:a?' : `0:a:${audioTrack}?`);
   }
 
-  let encoderArgs = encoder.args?.(settings) ?? [];
+  let encoderArgs = encoder.args?.(settings, containerName) ?? [];
   if (!isCopy && encoder.supportsTargetSize && settings.videoQualityMode === 'size') {
     const targetMb = Number(settings.videoTargetMb);
     if (!Number.isFinite(targetMb) || targetMb <= 0) {
@@ -296,7 +299,7 @@ export const createVideoArgs = (
     if (!clipDuration || clipDuration <= 0) {
       throw new Error('Target size requires knowing the video\'s duration. Wait for file information to load, or switch to Quality (CRF).');
     }
-    encoderArgs = withTargetSizeArgs(encoderArgs, targetMb, clipDuration, estimatedAudioKbps(settings, containerName));
+    encoderArgs = withTargetSizeArgs(encoderArgs, targetMb, clipDuration, estimatedAudioKbps(settings, containerName, originalContainer));
   }
 
   const filters = isCopy ? [] : frameFilters(settings, edits);
@@ -305,11 +308,11 @@ export const createVideoArgs = (
     args.push('-frames:v', String(trim.frameCount));
   }
 
-  if (videoHasAudio(settings)) {
+  if (videoHasAudio(settings, originalContainer)) {
     if (settings.videoAudio === 'copy' && !container.noAudioCopy) {
       args.push('-c:a', 'copy');
     } else {
-      const audio = videoAudioEncodingOf(settings)!;
+      const audio = videoAudioEncodingOf(settings, originalContainer)!;
       args.push(...audio.args);
       // Some containers set the channels themselves (e.g. AMV is always mono).
       if (!audio.args.includes('-ac')) args.push(...downmixArgs(audio.stereoOnly, settings.downmixToStereo));
