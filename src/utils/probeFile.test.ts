@@ -4,6 +4,7 @@ import {
   classifyStreamBitrateMode,
   detectMp3HeaderBitrateMode,
   detectX26xBitrateMode,
+  estimateBitrateFromPackets,
   parseIdrFlagsFromTrace,
   parseKeyframesOutput,
   parsePacketsCompact,
@@ -34,12 +35,22 @@ describe('parseProbeOutput', () => {
       duration: 125.5,
       format: 'QuickTime / MOV',
       streams: [
-        { index: 0, type: 'video', codec: 'h264', width: 1920, height: 1080, fps: 29.97, details: ['1920x1080', '29.97 fps', '4000 kbps'] },
-        { index: 1, type: 'audio', codec: 'aac', details: ['48000 Hz', '5.1', '384 kbps'] },
+        { index: 0, type: 'video', codec: 'h264', width: 1920, height: 1080, fps: 29.97, bitrate: 4000000, details: ['1920x1080', '29.97 fps', '4000 kbps'] },
+        { index: 1, type: 'audio', codec: 'aac', bitrate: 384000, details: ['48000 Hz', '5.1', '384 kbps'] },
         { index: 2, type: 'audio', codec: 'opus', details: ['48000 Hz', '2 channels'] },
         { index: 3, type: 'subtitle', codec: undefined, details: [] },
       ],
     });
+  });
+  it('estimates average stream bitrate from packet samples', () => {
+    const packets: PacketSample[] = Array.from({ length: 10 }, (_, i) => ({
+      size: 1000,
+      durationTime: 0.025,
+      ptsTime: i * 0.025,
+    }));
+    // 10 * 1000 bytes * 8 / (10 * 0.025s) = 320,000 bps
+    expect(estimateBitrateFromPackets(packets)).toBe(320_000);
+    expect(estimateBitrateFromPackets([{ size: 1000, durationTime: 0.025 }])).toBeUndefined();
   });
   it('falls back from invalid avg_frame_rate to r_frame_rate and ignores 0/0', () => {
     const info = parseProbeOutput(JSON.stringify({ streams: [

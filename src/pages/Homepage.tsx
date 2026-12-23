@@ -448,6 +448,18 @@ const Homepage = (): React.JSX.Element => {
   })();
 
   // Rough output size estimate shown near the output filename as settings change.
+  const selectedAudioStreams = audioTrack === 'all'
+    ? audioStreams
+    : audioStreams[audioTrack] ? [audioStreams[audioTrack]] : [];
+  const sumBitrates = (streams: readonly StreamInfo[]): number | undefined => {
+    if (streams.length === 0) return undefined;
+    let total = 0;
+    for (const stream of streams) {
+      if (!stream.bitrate || stream.bitrate <= 0) return undefined;
+      total += stream.bitrate;
+    }
+    return total;
+  };
   const estimatedBytes = file && !manualMode
     ? estimateOutputBytes({
         fileSize: file.size,
@@ -456,6 +468,10 @@ const Homepage = (): React.JSX.Element => {
         hasVideoStream,
         isImageInput,
         originalContainer,
+        hasAudioStream: probedInfo ? audioStreams.length > 0 : undefined,
+        audioBitrate: sumBitrates(selectedAudioStreams),
+        inputAudioBitrate: sumBitrates(audioStreams),
+        outputAudioTracks: selectedAudioStreams.length > 0 ? selectedAudioStreams.length : 1,
         duration: probedInfo?.duration,
         width: videoStream?.width,
         height: videoStream?.height,
