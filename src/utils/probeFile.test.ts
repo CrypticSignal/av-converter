@@ -1,5 +1,15 @@
 import { describe, expect, it } from 'vitest';
-import { parseIdrFlagsFromTrace, parseKeyframesOutput, parseProbeOutput } from './probeFile';
+import {
+  applyBitrateMode,
+  classifyStreamBitrateMode,
+  detectMp3HeaderBitrateMode,
+  detectX26xBitrateMode,
+  parseIdrFlagsFromTrace,
+  parseKeyframesOutput,
+  parsePacketsCompact,
+  parseProbeOutput,
+  type PacketSample,
+} from './probeFile';
 
 const PROBE_JSON = JSON.stringify({
   streams: [
@@ -19,12 +29,12 @@ describe('parseProbeOutput', () => {
     ] }));
     expect(info.streams.map(stream => stream.details)).toEqual([['fra', 'Commentary'], []]);
   });
-  it('summarises the format, duration and each stream', () => {
+  it('summarises the format, duration and each stream including video framerate', () => {
     expect(parseProbeOutput(PROBE_JSON)).toEqual({
       duration: 125.5,
       format: 'QuickTime / MOV',
       streams: [
-        { index: 0, type: 'video', codec: 'h264', width: 1920, height: 1080, fps: 29.97, details: ['1920x1080', '4000 kbps'] },
+        { index: 0, type: 'video', codec: 'h264', width: 1920, height: 1080, fps: 29.97, details: ['1920x1080', '29.97 fps', '4000 kbps'] },
         { index: 1, type: 'audio', codec: 'aac', details: ['48000 Hz', '5.1', '384 kbps'] },
         { index: 2, type: 'audio', codec: 'opus', details: ['48000 Hz', '2 channels'] },
         { index: 3, type: 'subtitle', codec: undefined, details: [] },
@@ -37,10 +47,159 @@ describe('parseProbeOutput', () => {
       { codec_type: 'video', avg_frame_rate: '0/0', r_frame_rate: '0/0' },
     ] }));
     expect(info.streams.map(stream => stream.fps)).toEqual([60, undefined]);
+    expect(info.streams.map(stream => stream.details)).toEqual([['60 fps'], []]);
+  });
+  it('omits framerate for still images and attached cover art', () => {
+    const pngInfo = parseProbeOutput(JSON.stringify({
+      format: { format_name: 'png_pipe' },
+      streams: [{ codec_type: 'video', codec_name: 'png', width: 800, height: 600, avg_frame_rate: '0/0', r_frame_rate: '25/1' }],
+    }));
+    expect(pngInfo.streams[0]).toEqual({ index: 0, type: 'video', codec: 'png', width: 800, height: 600, details: ['800x600'] });
+
+    const coverArtInfo = parseProbeOutput(JSON.stringify({
+      format: { format_name: 'mp3' },
+      streams: [
+        { index: 0, codec_type: 'audio', codec_name: 'mp3', sample_rate: '44100', channels: 2 },
+        { index: 1, codec_type: 'video', codec_name: 'mjpeg', width: 500, height: 500, r_frame_rate: '90000/1', disposition: { attached_pic: 1 } },
+      ],
+    }));
+    expect(coverArtInfo.streams[1]).toEqual({ index: 1, type: 'video', codec: 'mjpeg', width: 500, height: 500, details: ['500x500'] });
+  });
+  it('infers deterministic CBR/VBR modes from inherent codec properties', () => {
+    const info = parseProbeOutput(JSON.stringify({
+      streams: [
+        { index: 0, codec_type: 'audio', codec_name: 'pcm_s16le', sample_rate: '48000', channels: 2, bit_rate: '1536000' },
+        { index: 1, codec_type: 'audio', codec_name: 'ac3', sample_rate: '48000', channel_layout: '5.1', bit_rate: '640000' },
+        { index: 2, codec_type: 'audio', codec_name: 'flac', sample_rate: '48000', channels: 2 },
+        { index: 3, codec_type: 'video', codec_name: 'ffv1', width: 1280, height: 720, avg_frame_rate: '30/1' },
+      ],
+    }));
+    expect(info.streams.map(s => [s.bitrateMode, s.details])).toEqual([
+      ['CBR', ['48000 Hz', '2 channels', '1536 kbps (CBR)']],
+      ['CBR', ['48000 Hz', '5.1', '640 kbps (CBR)']],
+      ['VBR', ['48000 Hz', '2 channels', 'VBR']],
+      ['VBR', ['1280x720', '30 fps', 'VBR']],
+    ]);
   });
   it('tolerates missing sections and unknown durations', () => {
     expect(parseProbeOutput(JSON.stringify({ format: { duration: 'N/A', format_name: 'wav' } })))
       .toEqual({ duration: undefined, format: 'wav', streams: [] });
+  });
+});
+
+describe('applyBitrateMode', () => {
+  it('appends mode in parentheses to an existing bitrate detail or standalone when absent', () => {
+    const withBitrate = applyBitrateMode({ index: 0, type: 'video', details: ['1920x1080', '29.97 fps', '4000 kbps'] }, 'VBR');
+    expect(withBitrate.bitrateMode).toBe('VBR');
+    expect(withBitrate.details).toEqual(['1920x1080', '29.97 fps', '4000 kbps (VBR)']);
+
+    const withoutBitrate = applyBitrateMode({ index: 1, type: 'audio', details: ['48000 Hz', 'stereo'] }, 'ABR');
+    expect(withoutBitrate.bitrateMode).toBe('ABR');
+    expect(withoutBitrate.details).toEqual(['48000 Hz', 'stereo', 'ABR']);
+  });
+});
+
+describe('detectMp3HeaderBitrateMode', () => {
+  const buildLameHeader = (tag: 'Xing' | 'Info', vbrMethod: number) => {
+    const buf = new Uint8Array(200);
+    const enc = new TextEncoder();
+    buf.set(enc.encode(tag), 36);
+    buf.set(enc.encode('LAME3.100'), 36 + 120);
+    buf[36 + 120 + 9] = vbrMethod;
+    return buf;
+  };
+
+  it('reads CBR, ABR, and VBR from LAME VBR method byte', () => {
+    expect(detectMp3HeaderBitrateMode(buildLameHeader('Info', 1))).toBe('CBR');
+    expect(detectMp3HeaderBitrateMode(buildLameHeader('Xing', 2))).toBe('ABR');
+    expect(detectMp3HeaderBitrateMode(buildLameHeader('Xing', 4))).toBe('VBR');
+    expect(detectMp3HeaderBitrateMode(buildLameHeader('Xing', 9))).toBe('ABR');
+  });
+
+  it('falls back to Info=CBR, Xing=VBR, and VBRI=VBR without a LAME tag', () => {
+    const enc = new TextEncoder();
+    expect(detectMp3HeaderBitrateMode(enc.encode('....Info....'))).toBe('CBR');
+    expect(detectMp3HeaderBitrateMode(enc.encode('....Xing....'))).toBe('VBR');
+    expect(detectMp3HeaderBitrateMode(enc.encode('....VBRI....'))).toBe('VBR');
+    expect(detectMp3HeaderBitrateMode(enc.encode('no header here'))).toBeUndefined();
+  });
+});
+
+describe('detectX26xBitrateMode', () => {
+  const enc = new TextEncoder();
+
+  it('detects CRF, ABR, and CBR from x264 and x265 SEI strings', () => {
+    expect(detectX26xBitrateMode(enc.encode('x264 - core 164 r3108 - options: cabac=1 rc=crf crf=23.0'))).toBe('VBR');
+    expect(detectX26xBitrateMode(enc.encode('x264 - core 164 r3108 - options: cabac=1 rc=abr bitrate=2000'))).toBe('ABR');
+    expect(detectX26xBitrateMode(enc.encode('x264 - core 164 r3108 - options: cabac=1 rc=cbr bitrate=2000'))).toBe('CBR');
+    expect(detectX26xBitrateMode(enc.encode('x264 - core 164 r3108 - options: nal_hrd=cbr rc=2pass'))).toBe('CBR');
+    expect(detectX26xBitrateMode(enc.encode('x265 (build 199): rc=crf crf=28.0'))).toBe('VBR');
+    expect(detectX26xBitrateMode(enc.encode('x265 (build 199): rc=abr bitrate=3000'))).toBe('ABR');
+    expect(detectX26xBitrateMode(enc.encode('random binary payload'))).toBeUndefined();
+  });
+});
+
+describe('parsePacketsCompact and classifyStreamBitrateMode', () => {
+  it('parses ffprobe compact packet lines by stream_index', () => {
+    const output = [
+      'packet|stream_index=0|pts_time=0.000000|dts_time=0.000000|duration_time=0.033333|size=12000',
+      'packet|stream_index=1|pts_time=0.000000|dts_time=0.000000|duration_time=0.021333|size=512',
+      'packet|stream_index=0|pts_time=0.033333|dts_time=0.033333|duration_time=0.033333|size=4000',
+    ].join('\n');
+    const parsed = parsePacketsCompact(output);
+    expect(parsed.get(0)).toHaveLength(2);
+    expect(parsed.get(1)).toEqual([{ size: 512, durationTime: 0.021333, ptsTime: 0, dtsTime: 0 }]);
+  });
+
+  it('classifies audio packets as CBR, ABR, or VBR', () => {
+    // CBR MP3: alternating 417 / 418 bytes (1-byte padding slot).
+    const cbrAudio: PacketSample[] = Array.from({ length: 150 }, (_, i) => ({
+      size: i % 2 === 0 ? 417 : 418,
+      durationTime: 0.026122,
+      ptsTime: i * 0.026122,
+    }));
+    expect(classifyStreamBitrateMode('audio', cbrAudio)).toBe('CBR');
+
+    // ABR AAC: individual packets fluctuate moderately, but 1-second windows stay near target.
+    const abrAudio: PacketSample[] = Array.from({ length: 200 }, (_, i) => ({
+      size: 460 + ((i * 37) % 100), // 460..559 bytes per packet, steady 1s average
+      durationTime: 0.021333,
+      ptsTime: i * 0.021333,
+    }));
+    expect(classifyStreamBitrateMode('audio', abrAudio)).toBe('ABR');
+
+    // VBR audio: 1-second windows swing widely between quiet and dense sections.
+    const vbrAudio: PacketSample[] = Array.from({ length: 200 }, (_, i) => {
+      const sec = Math.floor((i * 0.021333));
+      const base = [180, 520, 900, 260, 740][sec % 5];
+      return { size: base + ((i * 13) % 40), durationTime: 0.021333, ptsTime: i * 0.021333 };
+    });
+    expect(classifyStreamBitrateMode('audio', vbrAudio)).toBe('VBR');
+  });
+
+  it('classifies video packets as CBR, ABR, or VBR over 1-second windows despite I/P/B frame variance', () => {
+    const makeVideoPackets = (perSecMultiplier: number[]): PacketSample[] => {
+      const packets: PacketSample[] = [];
+      const fps = 30;
+      for (let sec = 0; sec < perSecMultiplier.length; sec++) {
+        for (let f = 0; f < fps; f++) {
+          const isKeyframe = f === 0;
+          const baseSize = isKeyframe ? 40_000 : 8_000;
+          packets.push({
+            size: Math.round(baseSize * perSecMultiplier[sec]),
+            durationTime: 1 / fps,
+            dtsTime: sec + f / fps,
+          });
+        }
+      }
+      return packets;
+    };
+
+    expect(classifyStreamBitrateMode('video', makeVideoPackets([1.0, 1.01, 0.99, 1.0, 1.02]), 30)).toBe('CBR');
+    expect(classifyStreamBitrateMode('video', makeVideoPackets([0.9, 1.12, 0.95, 1.08, 0.92]), 30)).toBe('ABR');
+    expect(classifyStreamBitrateMode('video', makeVideoPackets([0.4, 1.8, 0.6, 1.5, 0.7]), 30)).toBe('VBR');
+    // Too short (< 3 full seconds) and inter-frame: returns undefined rather than guessing.
+    expect(classifyStreamBitrateMode('video', makeVideoPackets([1.0, 1.0]), 30)).toBeUndefined();
   });
 });
 
