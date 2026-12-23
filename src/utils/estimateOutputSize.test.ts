@@ -83,13 +83,108 @@ describe('estimateOutputBytes', () => {
     const est = estimateOutputBytes({
       fileSize: 100_000_000,
       codec: 'MP3',
-      settings: { ...DEFAULT_SETTINGS, outputType: 'video', videoEncoder: 'copy' },
+      settings: { ...DEFAULT_SETTINGS, outputType: 'video', videoEncoder: 'copy', videoAudio: 'copy' },
       hasVideoStream: true,
       isImageInput: false,
       duration: 100,
       trim: { start: 0, end: 25 },
     });
     expect(est).toBe(25_000_000);
+  });
+
+  it('accounts for original, chosen, and zero audio bitrates when copying video', () => {
+    // 100s file = 100 MB total; original audio is 1536 kbps (19,200,000 bytes) -> video is 80,800,000 bytes.
+    const common = {
+      fileSize: 100_000_000,
+      codec: 'MP3' as const,
+      hasVideoStream: true,
+      isImageInput: false,
+      originalContainer: 'mp4' as const,
+      hasAudioStream: true,
+      audioBitrate: 1_536_000,
+      inputAudioBitrate: 1_536_000,
+      duration: 100,
+    };
+
+    const copyAudio = estimateOutputBytes({
+      ...common,
+      settings: { ...DEFAULT_SETTINGS, outputType: 'video', videoEncoder: 'copy', videoAudio: 'copy' },
+    });
+    expect(copyAudio).toBe(100_000_000);
+
+    // Re-encoding audio to 128 kbps AAC = 1,600,000 bytes -> 80,800,000 + 1,600,000 = 82,400,000.
+    const reencodeAudio = estimateOutputBytes({
+      ...common,
+      settings: {
+        ...DEFAULT_SETTINGS,
+        outputType: 'video',
+        videoEncoder: 'copy',
+        videoAudio: 'encode',
+        videoAudioFormat: 'AAC',
+        aacBitrate: '128',
+      },
+    });
+    expect(reencodeAudio).toBe(82_400_000);
+
+    // Removing audio treats audio bitrate as 0 -> 80,800,000.
+    const noAudio = estimateOutputBytes({
+      ...common,
+      settings: { ...DEFAULT_SETTINGS, outputType: 'video', videoEncoder: 'copy', videoAudio: 'none' },
+    });
+    expect(noAudio).toBe(80_800_000);
+  });
+
+  it('accounts for original, chosen, and zero audio bitrates when re-encoding video', () => {
+    // 100s file = 50 MB total; original audio is 640 kbps (8,000,000 bytes) -> video base is 42,000,000 bytes.
+    const common = {
+      fileSize: 50_000_000,
+      codec: 'MP3' as const,
+      hasVideoStream: true,
+      isImageInput: false,
+      originalContainer: 'mp4' as const,
+      hasAudioStream: true,
+      audioBitrate: 640_000,
+      inputAudioBitrate: 640_000,
+      duration: 100,
+    };
+
+    const noAudio = estimateOutputBytes({
+      ...common,
+      settings: { ...DEFAULT_SETTINGS, outputType: 'video', videoEncoder: 'libx264', x264Crf: '23', videoAudio: 'none' },
+    })!;
+    expect(noAudio).toBe(42_000_000);
+
+    // "Do not re-encode" adds original 640 kbps audio = 8,000,000 bytes.
+    const copyAudio = estimateOutputBytes({
+      ...common,
+      settings: { ...DEFAULT_SETTINGS, outputType: 'video', videoEncoder: 'libx264', x264Crf: '23', videoAudio: 'copy' },
+    })!;
+    expect(copyAudio - noAudio).toBe(8_000_000);
+
+    // "Re-encode" adds chosen 256 kbps AAC = 3,200,000 bytes.
+    const reencodeAudio = estimateOutputBytes({
+      ...common,
+      settings: {
+        ...DEFAULT_SETTINGS,
+        outputType: 'video',
+        videoEncoder: 'libx264',
+        x264Crf: '23',
+        videoAudio: 'encode',
+        videoAudioFormat: 'AAC',
+        aacBitrate: '256',
+      },
+    })!;
+    expect(reencodeAudio - noAudio).toBe(3_200_000);
+
+    // Input with no audio stream adds 0 bytes even if videoAudio is 'copy' or 'encode'.
+    const mutedInput = estimateOutputBytes({
+      ...common,
+      hasAudioStream: false,
+      audioBitrate: undefined,
+      inputAudioBitrate: undefined,
+      settings: { ...DEFAULT_SETTINGS, outputType: 'video', videoEncoder: 'libx264', x264Crf: '23', videoAudio: 'copy' },
+    })!;
+    expect(mutedInput).toBe(50_000_000);
   });
 
   it('estimates image sizes for PNG, WebP, and JPEG with quality scaling', () => {

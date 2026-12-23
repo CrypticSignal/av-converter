@@ -22,6 +22,14 @@ export interface EstimateInput {
   hasVideoStream: boolean;
   isImageInput: boolean;
   originalContainer?: Container;
+  /** False when ffprobe confirmed the input has no audio streams. */
+  hasAudioStream?: boolean;
+  /** Probed bitrate (in bits/sec) of the selected audio track(s), used when copying audio. */
+  audioBitrate?: number;
+  /** Combined probed bitrate (in bits/sec) of all audio tracks in the input file. */
+  inputAudioBitrate?: number;
+  /** Number of audio tracks included in the output (defaults to 1). */
+  outputAudioTracks?: number;
   duration?: number;
   width?: number;
   height?: number;
@@ -32,6 +40,7 @@ export interface EstimateInput {
 }
 
 const MP3_VBR_KBPS = [245, 225, 190, 175, 165, 130, 115, 100, 85, 65];
+const FALLBACK_AUDIO_BPS = 160_000;
 
 /** Approximate output bitrate in kbps for an Audio-mode format. */
 const estimateAudioFormatBytes = (codec: Codec, settings: FormatSettings, clipDuration: number): number => {
@@ -103,26 +112,61 @@ const resolveOutputDimensions = (
   return { width: curW, height: curH };
 };
 
+interface VideoAudioEstimateOptions {
+  originalContainer?: Container;
+  hasAudioStream?: boolean;
+  audioBitrate?: number;
+  outputAudioTracks?: number;
+}
+
 /** Estimate audio track bytes inside a Video output. */
-const estimateVideoAudioBytes = (settings: FormatSettings, clipDuration: number, originalContainer?: Container): number => {
-  if (!videoHasAudio(settings, originalContainer)) return 0;
+const estimateVideoAudioBytes = (
+  settings: FormatSettings,
+  clipDuration: number,
+  options: VideoAudioEstimateOptions = {},
+): number => {
+  const { originalContainer, hasAudioStream, audioBitrate, outputAudioTracks = 1 } = options;
+  if (hasAudioStream === false || !videoHasAudio(settings, originalContainer)) return 0;
+  const dur = Math.max(clipDuration, 0.5);
+  const tracks = Math.max(1, outputAudioTracks);
   const container = CONTAINERS[videoContainerOf(settings, originalContainer)];
   if (settings.videoAudio === 'copy' && !container.noAudioCopy) {
-    return Math.round((160 * 1000 * Math.max(clipDuration, 0.5)) / 8);
+    const bps = audioBitrate && audioBitrate > 0 ? audioBitrate : FALLBACK_AUDIO_BPS * tracks;
+    return Math.round((bps * dur) / 8);
   }
   const encoding = videoAudioEncodingOf(settings, originalContainer);
   if (!encoding) return 0;
   if (encoding.format === 'PCM') {
     const bitDepth = Number(settings.wavBitDepth) || 16;
-    return Math.round(Math.max(clipDuration, 0.5) * 44_100 * 2 * (bitDepth / 8));
+    return Math.round(dur * 44_100 * 2 * (bitDepth / 8) * tracks);
   }
   if (encoding.format === 'FLAC' || encoding.format === 'ALAC') {
-    return Math.round(Math.max(clipDuration, 0.5) * 95_000);
+    return Math.round(dur * 95_000 * tracks);
+  }
+  if (encoding.format === 'MP3' && settings.mp3EncodingType === 'vbr') {
+    const kbps = MP3_VBR_KBPS[Number(settings.mp3VbrSetting)] ?? 190;
+    return Math.round(((kbps * 1000 * dur) / 8) * tracks);
+  }
+  if (encoding.format === 'Vorbis' && settings.vorbisEncodingType === 'vbr') {
+    const kbps = 64 + (Number(settings.vorbisQuality) || 6) * 24;
+    return Math.round(((kbps * 1000 * dur) / 8) * tracks);
   }
   const bitrateIdx = encoding.args.indexOf('-b:a');
   const match = bitrateIdx !== -1 ? encoding.args[bitrateIdx + 1]?.match(/^(\d+)k$/i) : null;
-  const kbps = match ? Number(match[1]) : 160;
-  return Math.round((kbps * 1000 * Math.max(clipDuration, 0.5)) / 8);
+  if (match) {
+    return Math.round(((Number(match[1]) * 1000 * dur) / 8) * tracks);
+  }
+  // Fixed-audio containers (e.g. DV/MXF 16-bit 48 kHz PCM, AMV IMA ADPCM, RoQ DPCM).
+  const codecIdx = encoding.args.indexOf('-c:a');
+  const audioCodec = codecIdx !== -1 ? encoding.args[codecIdx + 1] : '';
+  if (audioCodec === 'pcm_s16le') {
+    const arIdx = encoding.args.indexOf('-ar');
+    const rate = arIdx !== -1 ? (Number(encoding.args[arIdx + 1]) || 48_000) : 48_000;
+    return Math.round(dur * rate * 2 * 2 * tracks);
+  }
+  if (audioCodec === 'adpcm_ima_amv') return Math.round(((88 * 1000 * dur) / 8) * tracks);
+  if (audioCodec === 'roq_dpcm') return Math.round(((352 * 1000 * dur) / 8) * tracks);
+  return Math.round(((FALLBACK_AUDIO_BPS * dur) / 8) * tracks);
 };
 
 const CODEC_CRF: Record<string, { value: (s: FormatSettings) => number; ref: number; factor: number }> = {
@@ -170,7 +214,13 @@ export const estimateOutputBytes = (input: EstimateInput): number | null => {
     }
     const audioBytes = estimateAudioFormatBytes(codec, settings, clipDur);
     if (keepsVideo && fileSize > 0) {
-      return Math.max(audioBytes, Math.round(fileSize * 0.85 * durRatio) + audioBytes);
+      const totalInputAudioBps = input.hasAudioStream === false
+        ? 0
+        : (input.inputAudioBitrate ?? input.audioBitrate);
+      const videoBytes = totalInputAudioBps !== undefined
+        ? Math.max(0, fileSize * durRatio - Math.min(fileSize * durRatio * 0.9, (totalInputAudioBps * clipDur) / 8))
+        : fileSize * 0.85 * durRatio;
+      return Math.max(audioBytes, Math.round(videoBytes) + audioBytes);
     }
     return Math.max(1024, audioBytes);
   }
@@ -178,10 +228,36 @@ export const estimateOutputBytes = (input: EstimateInput): number | null => {
   // Video output.
   const encoderName = videoEncoderOf(settings);
   const encoder = VIDEO_ENCODERS[encoderName];
+  const audioOptions: VideoAudioEstimateOptions = {
+    originalContainer: input.originalContainer,
+    hasAudioStream: input.hasAudioStream,
+    audioBitrate: input.audioBitrate,
+    outputAudioTracks: input.outputAudioTracks,
+  };
+  const totalInputAudioBps = input.hasAudioStream === false
+    ? 0
+    : (input.inputAudioBitrate ?? input.audioBitrate);
+  const inputAudioBytes = clipDur > 0 && totalInputAudioBps !== undefined
+    ? Math.min(fileSize * durRatio * 0.9, (totalInputAudioBps * clipDur) / 8)
+    : undefined;
 
   if (encoderName === 'copy') {
     if (fileSize <= 0) return null;
-    return Math.max(1024, Math.round(fileSize * durRatio));
+    const clipInputBytes = fileSize * durRatio;
+    if (clipDur <= 0) return Math.max(1024, Math.round(clipInputBytes));
+    const audioBytes = estimateVideoAudioBytes(settings, clipDur, audioOptions);
+    if (inputAudioBytes !== undefined) {
+      const videoBytes = Math.max(0, clipInputBytes - inputAudioBytes);
+      return Math.max(1024, Math.round(videoBytes + audioBytes));
+    }
+    const container = CONTAINERS[videoContainerOf(settings, input.originalContainer)];
+    if (settings.videoAudio === 'copy' && !container.noAudioCopy && videoHasAudio(settings, input.originalContainer)) {
+      return Math.max(1024, Math.round(clipInputBytes));
+    }
+    const fallbackInputAudio = input.hasAudioStream === false
+      ? 0
+      : Math.min(clipInputBytes * 0.5, (FALLBACK_AUDIO_BPS * clipDur) / 8);
+    return Math.max(1024, Math.round(clipInputBytes - fallbackInputAudio + audioBytes));
   }
 
   if (encoder.supportsTargetSize && settings.videoQualityMode === 'size') {
@@ -211,7 +287,7 @@ export const estimateOutputBytes = (input: EstimateInput): number | null => {
     return Math.max(2048, Math.round(w * h * gifFps * Math.max(clipDur, 0.5) * 0.14));
   }
 
-  const audioBytes = clipDur > 0 ? estimateVideoAudioBytes(settings, clipDur, input.originalContainer) : 0;
+  const audioBytes = clipDur > 0 ? estimateVideoAudioBytes(settings, clipDur, audioOptions) : 0;
 
   // Fixed-bitrate video encoders (e.g. wmv2, h263, etc.) expose -b:v directly.
   const encoderArgs = encoder.args?.(settings, videoContainerOf(settings, input.originalContainer)) ?? [];
@@ -223,7 +299,9 @@ export const estimateOutputBytes = (input: EstimateInput): number | null => {
   }
 
   if (fileSize <= 0) return null;
-  const baseVideoBytes = Math.max(fileSize * durRatio * 0.88, 1024);
+  const baseVideoBytes = inputAudioBytes !== undefined
+    ? Math.max(fileSize * durRatio - inputAudioBytes, 1024)
+    : Math.max(fileSize * durRatio * 0.88, 1024);
 
   const crfSpec = CODEC_CRF[encoderName];
   if (crfSpec) {

@@ -26,6 +26,8 @@ export interface StreamInfo {
   height?: number;
   /** Video frame rate in frames per second, when present. */
   fps?: number;
+  /** Stream bitrate in bits per second, when present. */
+  bitrate?: number;
   /** Bitrate control mode (CBR, VBR or ABR) for audio/video streams, when determinable. */
   bitrateMode?: BitrateMode;
   /** Codec-specific details, e.g. "48000 Hz, stereo, 192 kbps (CBR)" or "1920x1080, 29.97 fps, 4000 kbps (VBR)". */
@@ -388,6 +390,7 @@ export const parseProbeOutput = (json: string): MediaInfo => {
       codec,
       ...(width && height ? { width, height } : {}),
       ...(fps ? { fps } : {}),
+      ...(bitrate ? { bitrate } : {}),
       details,
     };
     const codecMode = !isStillImage ? inferCodecBitrateMode(type, codec) : undefined;
@@ -399,6 +402,28 @@ export const parseProbeOutput = (json: string): MediaInfo => {
       : typeof data.format?.format_name === 'string' ? data.format.format_name : undefined,
     streams,
   };
+};
+
+/** Estimate average stream bitrate (bits/sec) from scanned packet sizes and durations/timestamps. */
+export const estimateBitrateFromPackets = (packets: readonly PacketSample[]): number | undefined => {
+  if (packets.length < 2) return undefined;
+  let totalBytes = 0;
+  let totalDuration = 0;
+  let minTime = Infinity;
+  let maxEnd = -Infinity;
+  for (const pkt of packets) {
+    totalBytes += pkt.size;
+    const dur = pkt.durationTime ?? 0;
+    totalDuration += dur;
+    const t = pkt.dtsTime ?? pkt.ptsTime;
+    if (t !== undefined) {
+      if (t < minTime) minTime = t;
+      if (t + dur > maxEnd) maxEnd = t + dur;
+    }
+  }
+  const span = totalDuration > 0 ? totalDuration : (maxEnd > minTime ? maxEnd - minTime : 0);
+  if (totalBytes <= 0 || span <= 0) return undefined;
+  return Math.round((totalBytes * 8) / span);
 };
 
 /**
@@ -585,7 +610,7 @@ export const probeFile = async (ffmpeg: FFmpeg, file: File, isActive: () => bool
 
     // Layer 3: Best-effort packet-size/window analysis for remaining audio/video streams.
     const needsPacketScan = streams.some(
-      s => (s.type === 'audio' || s.type === 'video') && !stillImageStreams.has(s.index) && !s.bitrateMode,
+      s => (s.type === 'audio' || s.type === 'video') && !stillImageStreams.has(s.index) && (!s.bitrateMode || !s.bitrate),
     );
     if (needsPacketScan) {
       try {
@@ -603,13 +628,21 @@ export const probeFile = async (ffmpeg: FFmpeg, file: File, isActive: () => bool
           checkActive();
           const packetsByStream = parsePacketsCompact(pktOutput);
           streams = streams.map(s => {
-            if ((s.type !== 'audio' && s.type !== 'video') || stillImageStreams.has(s.index) || s.bitrateMode) {
+            if ((s.type !== 'audio' && s.type !== 'video') || stillImageStreams.has(s.index)) {
               return s;
             }
             const packets = packetsByStream.get(s.index);
             if (!packets) return s;
-            const mode = classifyStreamBitrateMode(s.type, packets, s.fps);
-            return mode ? applyBitrateMode(s, mode) : s;
+            let next = s;
+            if (!next.bitrate) {
+              const estimated = estimateBitrateFromPackets(packets);
+              if (estimated) next = { ...next, bitrate: estimated };
+            }
+            if (!next.bitrateMode) {
+              const mode = classifyStreamBitrateMode(next.type, packets, next.fps);
+              if (mode) next = applyBitrateMode(next, mode);
+            }
+            return next;
           });
         }
       } catch (err) {
