@@ -71,13 +71,15 @@ export const useMediaProbe = ({ ffmpegRef, getFFmpeg }: UseMediaProbeOptions) =>
   }) => {
     const token = {};
     idrProbeTokenRef.current = token;
-    setIdrProbeState({ status: 'loading' });
+    setIdrProbeState({ status: 'loading', progress: { phase: 'packets' } });
     void (async () => {
       if (options.beforeProbe) await options.beforeProbe();
       if (idrProbeTokenRef.current !== token) return;
       const instance = getFFmpeg();
       const isActive = () => idrProbeTokenRef.current === token && ffmpegRef.current === instance;
-      probeKeyframes(instance, options.file, options.codecHint, isActive).then(
+      probeKeyframes(instance, options.file, options.codecHint, isActive, progress => {
+        if (isActive()) setIdrProbeState({ status: 'loading', progress });
+      }).then(
         result => {
           if (!isActive()) return;
           setIdrProbeState({ status: 'ready', result });

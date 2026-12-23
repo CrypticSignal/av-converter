@@ -466,7 +466,7 @@ const ConverterPage = (): React.JSX.Element => {
       return;
     }
     if (!isManualMode && isIdrModeActive && idrProbeState?.status === 'loading') {
-      setAlert({ severity: 'info', message: 'Wait for IDR frames to finish loading before converting.' });
+      setAlert({ severity: 'info', message: 'Wait for IDR frames / keyframes to finish loading before converting.' });
       return;
     }
 

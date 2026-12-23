@@ -77,6 +77,14 @@ export interface KeyframeProbeResult {
   excludedNonIdrCount: number;
 }
 
+export interface KeyframeProbeProgress {
+  /** 'packets' is indeterminate (ffprobe scan); 'idr' counts checked keyframe headers (0..100%). */
+  phase: 'packets' | 'idr';
+  percent?: number;
+  checked?: number;
+  total?: number;
+}
+
 /** NAL unit types that flush the reference buffer (strict IDR) for codecs that distinguish IDR from open-GOP I-frames. */
 const IDR_NAL_TYPES: Record<string, readonly number[]> = {
   h264: [5],
@@ -408,10 +416,12 @@ export const probeKeyframes = async (
   file: File,
   videoCodec: string | undefined,
   isActive: () => boolean,
+  onProgress?: (progress: KeyframeProbeProgress) => void,
 ): Promise<KeyframeProbeResult> => {
   const checkActive = () => { if (!isActive()) throw new Error('Keyframe probe superseded'); };
   await loadFFmpeg(ffmpeg, isActive);
   checkActive();
+  onProgress?.({ phase: 'packets' });
   await ffmpeg.deleteFile(KEYFRAMES_OUTPUT).catch(() => {});
   const mounted = await mountInputFile(ffmpeg, KEYFRAMES_DIR, file);
   if (!mounted) throw new Error('Could not read the file.');
@@ -447,9 +457,22 @@ export const probeKeyframes = async (
     }
 
     // Inspect only keyframe packets via trace_headers (no video decoding) to keep strict IDR frames only.
+    const totalKeyframes = parsed.keyframes.length;
+    let checkedKeyframes = 0;
+    onProgress?.({ phase: 'idr', percent: 0, checked: 0, total: totalKeyframes });
     const traceLines: string[] = [];
     const onLog = ({ message }: { message: string }) => {
-      if (message.includes('trace_headers')) traceLines.push(message);
+      if (!message.includes('trace_headers')) return;
+      traceLines.push(message);
+      if (message.includes('Packet:') && message.includes('key frame')) {
+        checkedKeyframes = Math.min(totalKeyframes, checkedKeyframes + 1);
+        onProgress?.({
+          phase: 'idr',
+          percent: Math.round((checkedKeyframes / totalKeyframes) * 100),
+          checked: checkedKeyframes,
+          total: totalKeyframes,
+        });
+      }
     };
     ffmpeg.on('log', onLog);
     let traceExit = 1;
