@@ -1,3 +1,5 @@
+import { extensionOf } from './filename';
+
 /** MIME types for common audio, video, and image containers produced by FFmpeg. */
 const MIME_TYPES: Record<string, string> = {
   // Video
@@ -37,11 +39,6 @@ const MIME_TYPES: Record<string, string> = {
   jpeg: 'image/jpeg',
   bmp: 'image/bmp',
   avif: 'image/avif',
-};
-
-const extensionOf = (filename: string): string => {
-  const dot = filename.lastIndexOf('.');
-  return dot === -1 ? '' : filename.slice(dot + 1).toLowerCase();
 };
 
 /** Best-effort MIME type for a filename, or empty string if unknown. */

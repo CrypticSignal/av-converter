@@ -2,6 +2,8 @@
  * Lazy-loads libheif-js only when a user picks a .heic/.heif image, keeping the initial
  * bundle free of the HEIF decoder while staying strictly same-origin under the site's CSP.
  */
+import { extensionOf } from './filename';
+
 interface HeifImage {
   get_width(): number;
   get_height(): number;
@@ -30,8 +32,7 @@ const loadLibHeif = (): Promise<LibHeifModule> => {
 
 /** Whether `file` is a HEIC/HEIF image by extension or MIME type. */
 export const isHeifFile = (file: Pick<File, 'name' | 'type'>): boolean => {
-  const dot = file.name.lastIndexOf('.');
-  const ext = dot === -1 ? '' : file.name.slice(dot + 1).toLowerCase();
+  const ext = extensionOf(file.name);
   const type = file.type.toLowerCase();
   return ext === 'heic' || ext === 'heif' || type === 'image/heic' || type === 'image/heif';
 };

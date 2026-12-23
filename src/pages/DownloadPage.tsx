@@ -1,8 +1,8 @@
 import { FormEvent, useEffect, useRef, useState } from 'react';
-import Alert from '../components/Alert';
-import Button from '../components/Button';
-import SelectField from '../components/SelectField';
-import TextField from '../components/TextField';
+import Alert from '../components/ui/Alert';
+import Button from '../components/ui/Button';
+import SelectField from '../components/ui/SelectField';
+import TextField from '../components/ui/TextField';
 import OperationStatus from '../components/OperationStatus';
 import { downloadProgress, OperationProgress } from '../utils/progress';
 import { downloadFile } from '../utils/downloadFile';
@@ -35,45 +35,46 @@ const DOWNLOAD_TYPES = [
 
 export default function DownloadPage() {
   const [password, setPassword] = useState('');
-  const [url, setUrl] = useState('');
+  const [videoUrl, setVideoUrl] = useState('');
   const [downloadType, setDownloadType] = useState('default');
-  const [busy, setBusy] = useState(false);
-  const [output, setOutput] = useState('');
-  const [error, setError] = useState('');
-  const [result, setResult] = useState<{ url: string; filename: string } | null>(null);
-  const controller = useRef<AbortController | null>(null);
-  const [status, setStatus] = useState<OperationProgress>({ stage: 'Ready' });
+  const [isDownloading, setIsDownloading] = useState(false);
+  const [logs, setLogs] = useState('');
+  const [errorMessage, setErrorMessage] = useState('');
+  const [readyDownload, setReadyDownload] = useState<{ url: string; filename: string } | null>(null);
+  const abortControllerRef = useRef<AbortController | null>(null);
+  const [progress, setProgress] = useState<OperationProgress>({ stage: 'Ready' });
 
   useEffect(() => () => {
-    const current = controller.current;
-    controller.current = null;
+    const current = abortControllerRef.current;
+    abortControllerRef.current = null;
     current?.abort();
   }, []);
-  function cancel() {
-    const current = controller.current;
-    controller.current = null;
+
+  function handleCancel() {
+    const current = abortControllerRef.current;
+    abortControllerRef.current = null;
     current?.abort();
-    setBusy(false);
-    setStatus({ stage: 'Cancelled' });
+    setIsDownloading(false);
+    setProgress({ stage: 'Cancelled' });
   }
 
-  async function download(event: FormEvent) {
+  async function handleSubmit(event: FormEvent) {
     event.preventDefault();
-    if (controller.current) return;
-    const request = new AbortController();
-    controller.current = request;
-    const active = () => controller.current === request && !request.signal.aborted;
-    setStatus({ stage: 'Loading metadata' });
-    setBusy(true);
-    setOutput('');
-    setError('');
-    setResult(null);
+    if (abortControllerRef.current) return;
+    const requestController = new AbortController();
+    abortControllerRef.current = requestController;
+    const isActive = () => abortControllerRef.current === requestController && !requestController.signal.aborted;
+    setProgress({ stage: 'Loading metadata' });
+    setIsDownloading(true);
+    setLogs('');
+    setErrorMessage('');
+    setReadyDownload(null);
     try {
       const response = await fetch('/api/download', {
-        method: 'POST', signal: request.signal,
-        body: new URLSearchParams({ password, url: url.trim(), format: downloadType }),
+        method: 'POST', signal: requestController.signal,
+        body: new URLSearchParams({ password, url: videoUrl.trim(), format: downloadType }),
       });
-      if (!active()) { await response.body?.cancel().catch(() => undefined); return; }
+      if (!isActive()) { await response.body?.cancel().catch(() => undefined); return; }
       if (!response.ok) {
         const body = await response.json().catch(() => null);
         // Nginx answers 429 itself (with HTML) when an address tries too often; see locations.conf.
@@ -88,31 +89,31 @@ export default function DownloadPage() {
       // Only log messages travel through fetch; the completed file is a native download.
       const reader = response.body.getReader();
       const decoder = new TextDecoder();
-      let buffer = '';
+      let lineBuffer = '';
       try {
-        while (active()) {
+        while (isActive()) {
           const { value, done } = await reader.read();
-          if (!active()) return;
-          buffer += decoder.decode(value, { stream: !done });
-          const lines = buffer.split('\n');
-          buffer = lines.pop()!;
-          if (done) lines.push(buffer);
+          if (!isActive()) return;
+          lineBuffer += decoder.decode(value, { stream: !done });
+          const lines = lineBuffer.split('\n');
+          lineBuffer = lines.pop()!;
+          if (done) lines.push(lineBuffer);
           for (const line of lines) {
             if (!line.trim()) continue;
             const message: DownloadEvent = JSON.parse(line);
             if (message.type === 'stage') {
-              setStatus({ stage: message.stage === 'metadata' ? 'Loading metadata'
+              setProgress({ stage: message.stage === 'metadata' ? 'Loading metadata'
                 : message.stage === 'download' ? 'Downloading' : 'Postprocessing' });
             } else if (message.type === 'progress') {
-              setStatus(downloadProgress(message));
+              setProgress(downloadProgress(message));
             } else if (message.type === 'log') {
               // Keep the latest output, rather than growing memory for hours-long recordings.
-              setOutput(previous => (previous + message.message + '\n').slice(-100_000));
+              setLogs(previous => (previous + message.message + '\n').slice(-100_000));
             } else if (message.type === 'error') {
               throw new Error(message.message);
             } else if (message.type === 'ready') {
-              setResult({ url: message.url, filename: message.filename });
-              setStatus({ stage: 'Ready to download' });
+              setReadyDownload({ url: message.url, filename: message.filename });
+              setProgress({ stage: 'Ready to download' });
               downloadFile(message.url, message.filename);
               return;
             }
@@ -124,14 +125,14 @@ export default function DownloadPage() {
         reader.releaseLock();
       }
     } catch (err) {
-      if (active()) {
-        setError(err instanceof Error ? err.message : 'Download failed.');
-        setStatus({ stage: 'Download failed' });
+      if (isActive()) {
+        setErrorMessage(err instanceof Error ? err.message : 'Download failed.');
+        setProgress({ stage: 'Download failed' });
       }
     } finally {
-      if (active()) {
-        controller.current = null;
-        setBusy(false);
+      if (isActive()) {
+        abortControllerRef.current = null;
+        setIsDownloading(false);
       }
     }
   }
@@ -144,26 +145,26 @@ export default function DownloadPage() {
         </h1>
         <p className="mt-3 text-slate-400">Paste a link and pick what you want to keep.</p>
       </header>
-      <form className="glass-card float-in flex flex-col gap-4 rounded-3xl p-5 text-left sm:p-8" onSubmit={download}>
+      <form className="glass-card float-in flex flex-col gap-4 rounded-3xl p-5 text-left sm:p-8" onSubmit={handleSubmit}>
         <TextField name="password" label="Password" type="password" required value={password}
-          disabled={busy} onChange={event => setPassword(event.target.value)}
+          disabled={isDownloading} onChange={event => setPassword(event.target.value)}
           autoComplete="current-password" maxLength={1024} />
-        <TextField name="url" label="Video URL" type="url" required value={url}
-          disabled={busy} onChange={event => setUrl(event.target.value)}
+        <TextField name="url" label="Video URL" type="url" required value={videoUrl}
+          disabled={isDownloading} onChange={event => setVideoUrl(event.target.value)}
           placeholder="https://www.youtube.com/watch?v=..." maxLength={2048} />
-        {url.trim() && <SelectField id="format" label="Download type" value={downloadType} fullWidth
-          disabled={busy} onChange={setDownloadType}
+        {videoUrl.trim() && <SelectField id="format" label="Download type" value={downloadType} fullWidth
+          disabled={isDownloading} onChange={setDownloadType}
           helperText={DOWNLOAD_TYPES.find(type => type.value === downloadType)?.description}
           options={DOWNLOAD_TYPES.map(type => [type.value, type.label] as const)} />}
-        <Button type="submit" className="mt-1 py-3" disabled={busy || !url.trim() || !password}>
-          {busy ? 'Preparing download…' : 'Download'}
+        <Button type="submit" className="mt-1 py-3" disabled={isDownloading || !videoUrl.trim() || !password}>
+          {isDownloading ? 'Preparing download…' : 'Download'}
         </Button>
-        {busy && <Button variant="outline" onClick={cancel}>Cancel</Button>}
-        <OperationStatus progress={status} busy={busy} logs={output} />
-        {error && <Alert severity="error">{error}</Alert>}
-        {result && <Alert severity="success">
-          {result.filename} is ready. Your browser should start downloading it automatically.
-          {' '}If it didn’t, <a href={result.url} download={result.filename} className="underline">click here to download</a>.
+        {isDownloading && <Button variant="outline" onClick={handleCancel}>Cancel</Button>}
+        <OperationStatus progress={progress} busy={isDownloading} logs={logs} />
+        {errorMessage && <Alert severity="error">{errorMessage}</Alert>}
+        {readyDownload && <Alert severity="success">
+          {readyDownload.filename} is ready. Your browser should start downloading it automatically.
+          {' '}If it didn’t, <a href={readyDownload.url} download={readyDownload.filename} className="underline">click here to download</a>.
           {' '}This link will expire in 10 minutes.
         </Alert>}
       </form>
