@@ -1,5 +1,5 @@
 import { canUseThreads } from './convertFile';
-import { parseArgs } from './parseArgs';
+import { formatCommand, parseArgs } from './parseArgs';
 
 /**
  * The output is read back by the name the command ends with, so reject names that
@@ -51,4 +51,44 @@ export const manualCommandArgs = (inputFilename: string, command: string) => {
   const outputFilename = ffmpegArgs[ffmpegArgs.length - 1];
   checkManualOutputFilename(outputFilename, restOfArgs.includes('-f'));
   return { ffmpegArgs, outputFilename };
+};
+
+const AUTO_THREAD_FLAGS = new Set(['-threads', '-filter_threads', '-filter_complex_threads']);
+
+/**
+ * Turn full generated `ffmpegArgs` (from UI settings) into the tail string that goes after
+ * `ffmpeg -i <input>` in manual mode, so the user can click "Edit in manual mode" and tweak it.
+ *
+ * Strips automatically injected thread-cap flags (manualCommandArgs re-adds them when encoding
+ * video) and moves any pre-input `-ss <time>` after `-i <input>` so it fits in the tail input.
+ */
+export const extractManualTail = (ffmpegArgs: string[], inputFilename: string): string => {
+  const inputIdx = ffmpegArgs.findIndex((arg, i) => arg === '-i' && ffmpegArgs[i + 1] === inputFilename);
+  if (inputIdx === -1) return formatCommand(ffmpegArgs);
+
+  const preInput = ffmpegArgs.slice(0, inputIdx);
+  const postInput = ffmpegArgs.slice(inputIdx + 2);
+
+  // Preserve pre-input -ss <time> by placing it right after -i <input>.
+  const carried: string[] = [];
+  for (let i = 0; i < preInput.length; i++) {
+    if (preInput[i] === '-ss' && i + 1 < preInput.length) {
+      carried.push('-ss', preInput[i + 1]);
+      i++;
+    }
+  }
+
+  // Strip the automatically injected leading videoThreadArgs so manual mode stays tidy.
+  const cleaned: string[] = [];
+  let skippingLeadingThreads = true;
+  for (let i = 0; i < postInput.length; i++) {
+    if (skippingLeadingThreads && AUTO_THREAD_FLAGS.has(postInput[i]) && i + 1 < postInput.length) {
+      i++;
+      continue;
+    }
+    skippingLeadingThreads = false;
+    cleaned.push(postInput[i]);
+  }
+
+  return formatCommand([...carried, ...cleaned]);
 };
