@@ -124,6 +124,10 @@ const Homepage = (): React.JSX.Element => {
   // The audio track the user picked, or null for the format's default (see audioTrack below).
   // Track numbers only make sense for this file, so unlike the settings this isn't saved.
   const [chosenTrack, setChosenTrack] = useState<AudioTrack | null>(null);
+  // Whether the optional preview/trim/crop/rotate section is enabled for this file (opt-in so
+  // media previews and fallback transcoding only run when the user wants to trim/crop/rotate).
+  const [trimEnabled, setTrimEnabled] = useState(false);
+  const trimActiveRef = useRef(false);
   // The part of the file to convert, or null for all of it. Like the track, only for this file.
   const [trim, setTrim] = useState<Trim | null>(null);
   // Whether video trimming is restricted to exact IDR frames for lossless cutting.
@@ -348,15 +352,22 @@ const Homepage = (): React.JSX.Element => {
   const offersTrim = file !== undefined;
   // Video-to-image captures a single frame at `frameTime` instead of trimming a range.
   const frameCaptureMode = isImage && !isImageInput && hasVideoStream;
+  // Show the trimmer/preview when the user opts in, or automatically in video frame-capture mode.
+  const showTrimmer = trimEnabled || frameCaptureMode;
+  useEffect(() => {
+    trimActiveRef.current = showTrimmer;
+  }, [showTrimmer]);
   // Offer interactive crop & rotate for images and re-encoded video outputs (not stream copy).
   const allowTransform = (isImage || (isVideo && videoEncoderOf(settings) !== 'copy')) && (isImageInput || hasVideoStream);
   // Offer strict IDR-frame trimming whenever trimming a video stream for video or keep-video output.
   const allowIdrMode = !frameCaptureMode && !isImageInput && hasVideoStream && (isVideo || keepsVideo);
-  const idrModeActive = allowIdrMode && useIdrFrames;
+  const idrModeActive = showTrimmer && allowIdrMode && useIdrFrames;
   // Strip IDR-only flags when IDR mode isn't active (e.g. switched to audio-only output).
-  const effectiveTrim: Trim | undefined = offersTrim && trim
+  const effectiveTrim: Trim | undefined = offersTrim && showTrimmer && trim
     ? (idrModeActive ? trim : { start: trim.start, end: trim.end })
     : undefined;
+  const effectiveCrop = showTrimmer && allowTransform ? crop : null;
+  const effectiveRotate = showTrimmer && allowTransform ? rotate : 0;
   // Preview player kind for the selected input.
   const trimMediaKind: 'video' | 'audio' | 'image' = isImageInput
     ? 'image'
@@ -369,6 +380,13 @@ const Homepage = (): React.JSX.Element => {
       : allowTransform
         ? 'Trim, crop & rotate (optional)'
         : 'Trim (optional)';
+  const trimToggleLabel = isImageInput
+    ? 'Crop or rotate this image'
+    : allowTransform
+      ? 'Trim, crop, or rotate this video'
+      : trimMediaKind === 'video'
+        ? 'Trim this video'
+        : 'Trim this audio';
   // The steps after "Pick a format" move down one when the preview/trim step is shown.
   const afterTrim = offersTrim ? 1 : 0;
   // Whether there's audio in the output to pick a track for.
@@ -394,8 +412,8 @@ const Homepage = (): React.JSX.Element => {
         ? createImageArgs(file.name, settings, outputName.trim(), {
             isVideoInput: !isImageInput,
             frameTime: frameCaptureMode ? frameTime : undefined,
-            crop: allowTransform ? crop : null,
-            rotate: allowTransform ? rotate : 0,
+            crop: effectiveCrop,
+            rotate: effectiveRotate,
             width: videoStream?.width,
             height: videoStream?.height,
           })
@@ -408,8 +426,8 @@ const Homepage = (): React.JSX.Element => {
               videoThreadArgs(),
               effectiveTrim,
               {
-                crop: allowTransform ? crop : null,
-                rotate: allowTransform ? rotate : 0,
+                crop: effectiveCrop,
+                rotate: effectiveRotate,
                 width: videoStream?.width,
                 height: videoStream?.height,
                 fps: videoStream?.fps,
@@ -439,9 +457,9 @@ const Homepage = (): React.JSX.Element => {
         width: videoStream?.width,
         height: videoStream?.height,
         fps: videoStream?.fps,
-        trim: offersTrim && !isImage ? trim : null,
-        crop: allowTransform ? crop : null,
-        rotate: allowTransform ? rotate : 0,
+        trim: offersTrim && !isImage ? (effectiveTrim ?? null) : null,
+        crop: effectiveCrop,
+        rotate: effectiveRotate,
       })
     : null;
 
@@ -529,13 +547,28 @@ const Homepage = (): React.JSX.Element => {
 
   /** Auto-start fallback preview generation for short/remuxable videos, or prompt for very long ones. */
   const maybeStartVideoPreview = useCallback((targetFile: File, info: MediaInfo | undefined) => {
-    if (session.current || manualModeRef.current) return;
+    if (session.current || manualModeRef.current || !trimActiveRef.current) return;
     if (shouldAutoGeneratePreview(targetFile, info)) {
       startVideoPreview(targetFile, info);
     } else {
       setVideoPreview({ status: 'prompt' });
     }
   }, [startVideoPreview]);
+
+  /** Toggle the optional trimmer/preview section; abort any in-flight preview when collapsed. */
+  const onTrimEnabledChange = (enabled: boolean) => {
+    setTrimEnabled(enabled);
+    trimActiveRef.current = enabled || frameCaptureMode;
+    if (!enabled) {
+      // Abort an in-progress fallback preview so FFmpeg isn't busy in the background; keep an
+      // already-finished preview cached in case the user re-enables trimming for the same file.
+      if (previewPromiseRef.current !== null || videoPreview?.status === 'preparing') {
+        void abortPreview(null);
+      } else if (videoPreview?.status === 'cancelled' || videoPreview?.status === 'failed') {
+        setVideoPreview(null);
+      }
+    }
+  };
 
   /** Called when the browser's native <video> element cannot decode the selected file (e.g. WMV). */
   const onNativePreviewError = () => {
@@ -626,10 +659,12 @@ const Homepage = (): React.JSX.Element => {
     useIdrFramesRef.current = false;
     probedDurationRef.current = undefined;
     nativeVideoFailedRef.current = false;
+    trimActiveRef.current = false;
     void abortPreview(null);
     setPreviewAsset(null);
     setMediaInfo(null);
     setChosenTrack(null);
+    setTrimEnabled(false);
     setTrim(null);
     setUseIdrFrames(false);
     setIdrState(null);
@@ -783,8 +818,8 @@ const Homepage = (): React.JSX.Element => {
           ? createImageArgs(file.name, settings, outputName.trim(), {
               isVideoInput: !isImageInput,
               frameTime: frameCaptureMode ? frameTime : undefined,
-              crop: allowTransform ? crop : null,
-              rotate: allowTransform ? rotate : 0,
+              crop: effectiveCrop,
+              rotate: effectiveRotate,
               width: videoStream?.width,
               height: videoStream?.height,
             })
@@ -797,8 +832,8 @@ const Homepage = (): React.JSX.Element => {
                 videoThreadArgs(),
                 effectiveTrim,
                 {
-                  crop: allowTransform ? crop : null,
-                  rotate: allowTransform ? rotate : 0,
+                  crop: effectiveCrop,
+                  rotate: effectiveRotate,
                   width: videoStream?.width,
                   height: videoStream?.height,
                   fps: videoStream?.fps,
@@ -824,7 +859,7 @@ const Homepage = (): React.JSX.Element => {
     abortControllerRef.current = controller;
     const targetFile = file;
     const knownTimeline = !manualMode && !isImage;
-    const outputDuration = !manualMode && !isImage && offersTrim && trim ? trim.end - trim.start : undefined;
+    const outputDuration = !manualMode && !isImage && effectiveTrim ? effectiveTrim.end - effectiveTrim.start : undefined;
     const shouldAbortPreview = previewPromiseRef.current !== null || videoPreview?.status === 'preparing';
     setLogs('');
     setOutput(null);
@@ -971,7 +1006,12 @@ const Homepage = (): React.JSX.Element => {
               <Step n={2} title="Pick a format">
                 {outputTypeOptions.length > 1 && (
                   <ChoiceGroup ariaLabel="Output type" name="output_type" value={settings.outputType}
-                    onChange={value => update('outputType', value)}
+                    onChange={value => {
+                      update('outputType', value);
+                      if (value !== 'image' && !trimEnabled && (previewPromiseRef.current !== null || videoPreview?.status === 'preparing')) {
+                        void abortPreview(null);
+                      }
+                    }}
                     options={outputTypeOptions} className="mt-0 mb-4" />
                 )}
 
@@ -988,38 +1028,53 @@ const Homepage = (): React.JSX.Element => {
                 {isAudio && audioTrackPicker}
               </Step>
 
-              {/* Preview, trim / frame picker, and interactive crop & rotate. */}
+              {/* Preview, trim / frame picker, and interactive crop & rotate (opt-in unless picking a frame). */}
               {offersTrim && (
                 <Step n={3} title={previewStepTitle}>
-                  <VideoTrimmer
-                    file={file}
-                    mediaKind={trimMediaKind}
-                    trim={trim}
-                    onChange={setTrim}
-                    allowIdrMode={allowIdrMode}
-                    useIdrFrames={useIdrFrames}
-                    onUseIdrFramesChange={onUseIdrFramesChange}
-                    idrState={idrState}
-                    frameCaptureMode={frameCaptureMode}
-                    frameTime={frameTime}
-                    onFrameTimeChange={setFrameTime}
-                    duration={probedInfo?.duration}
-                    width={videoStream?.width}
-                    height={videoStream?.height}
-                    fps={videoStream?.fps}
-                    // Failed, or read the file but found no duration.
-                    probeFailed={mediaInfo?.status === 'failed' || (mediaInfo?.status === 'ready' && !mediaInfo.info.duration)}
-                    allowTransform={allowTransform}
-                    crop={crop}
-                    onCropChange={setCrop}
-                    rotate={rotate}
-                    onRotateChange={setRotate}
-                    fallbackPreview={videoPreview}
-                    onNativePreviewError={onNativePreviewError}
-                    onFallbackPreviewError={onFallbackPreviewError}
-                    onGeneratePreview={onGeneratePreview}
-                    onCancelPreview={onCancelPreview}
-                  />
+                  {!frameCaptureMode && (
+                    <div className={`text-left ${trimEnabled ? 'mb-4' : ''}`}>
+                      <label className="inline-flex cursor-pointer items-center gap-2.5 text-sm text-slate-300 hover:text-white">
+                        <input
+                          type="checkbox"
+                          className="checkbox"
+                          checked={trimEnabled}
+                          onChange={event => onTrimEnabledChange(event.target.checked)}
+                        />
+                        {trimToggleLabel}
+                      </label>
+                    </div>
+                  )}
+                  {showTrimmer && (
+                    <VideoTrimmer
+                      file={file}
+                      mediaKind={trimMediaKind}
+                      trim={trim}
+                      onChange={setTrim}
+                      allowIdrMode={allowIdrMode}
+                      useIdrFrames={useIdrFrames}
+                      onUseIdrFramesChange={onUseIdrFramesChange}
+                      idrState={idrState}
+                      frameCaptureMode={frameCaptureMode}
+                      frameTime={frameTime}
+                      onFrameTimeChange={setFrameTime}
+                      duration={probedInfo?.duration}
+                      width={videoStream?.width}
+                      height={videoStream?.height}
+                      fps={videoStream?.fps}
+                      // Failed, or read the file but found no duration.
+                      probeFailed={mediaInfo?.status === 'failed' || (mediaInfo?.status === 'ready' && !mediaInfo.info.duration)}
+                      allowTransform={allowTransform}
+                      crop={crop}
+                      onCropChange={setCrop}
+                      rotate={rotate}
+                      onRotateChange={setRotate}
+                      fallbackPreview={videoPreview}
+                      onNativePreviewError={onNativePreviewError}
+                      onFallbackPreviewError={onFallbackPreviewError}
+                      onGeneratePreview={onGeneratePreview}
+                      onCancelPreview={onCancelPreview}
+                    />
+                  )}
                 </Step>
               )}
 
@@ -1031,7 +1086,7 @@ const Homepage = (): React.JSX.Element => {
                         settings={settings}
                         set={update}
                         audioTrackPicker={audioTrackPicker}
-                        hasDuration={Boolean(trim || probedInfo?.duration)}
+                        hasDuration={Boolean(effectiveTrim || probedInfo?.duration)}
                       />
                     : <format.Panel settings={settings} set={update} />}
 
