@@ -11,6 +11,7 @@ import Button from '../ui/Button';
 import ChoiceGroup from '../ui/ChoiceGroup';
 import CropOverlay from './CropOverlay';
 import Slider from '../ui/Slider';
+import ProgressBar from '../ui/ProgressBar';
 import SettingNote from '../ui/SettingNote';
 import VideoPreviewFallback, { type FallbackVideoPreviewState } from './VideoPreviewFallback';
 import {
@@ -19,7 +20,7 @@ import {
   type CropRect,
   type Trim,
 } from '../../ffmpeg/createFFmpegArgs';
-import type { KeyframeProbeResult } from '../../ffmpeg/probeFile';
+import type { KeyframeProbeProgress, KeyframeProbeResult } from '../../ffmpeg/probeFile';
 import {
   ASPECT_PRESETS,
   buildCutPoints,
@@ -39,7 +40,7 @@ const MIN_LENGTH = 0.1;
 const MAX_VISIBLE_MARKS = 150;
 
 export type IdrProbeState =
-  | { status: 'loading' }
+  | { status: 'loading'; progress?: KeyframeProbeProgress }
   | { status: 'failed' }
   | { status: 'ready'; result: KeyframeProbeResult };
 
@@ -130,6 +131,8 @@ interface IdrControlsProps {
 /** Strict IDR-frame trimming toggle and probe status readout. */
 const IdrControls = ({ useIdrFrames, onUseIdrFramesChange, idrProbeState }: IdrControlsProps) => {
   const probeResult = useIdrFrames && idrProbeState?.status === 'ready' ? idrProbeState.result : null;
+  const unit = probeResult?.strictIdrChecked ? 'IDR frame' : 'keyframe';
+  const loading = useIdrFrames && idrProbeState?.status === 'loading' ? idrProbeState : null;
   return (
     <div className="mt-3 border-t border-white/[0.06] pt-3">
       <div className="flex flex-wrap items-center justify-between gap-2">
@@ -140,19 +143,20 @@ const IdrControls = ({ useIdrFrames, onUseIdrFramesChange, idrProbeState }: IdrC
             checked={useIdrFrames}
             onChange={event => onUseIdrFramesChange?.(event.target.checked)}
           />
-          Use IDR frames
+          Use IDR frames / keyframes
         </label>
 
-        {useIdrFrames && idrProbeState?.status === 'loading' && (
-          <span className="inline-flex items-center gap-2 text-xs text-slate-400">
-            <span className="h-3 w-3 rounded-full border-2 border-violet-400 border-t-transparent animate-spin" aria-hidden="true" />
-            Finding IDR frames…
+        {loading && (
+          <span className="text-xs text-slate-400 tabular-nums">
+            {loading.progress?.phase === 'idr' && loading.progress.total
+              ? `Checking IDR frames (${loading.progress.checked ?? 0}/${loading.progress.total})… ${loading.progress.percent ?? 0}%`
+              : 'Scanning video packets…'}
           </span>
         )}
 
         {probeResult && probeResult.keyframes.length > 0 && (
           <span className="text-xs text-slate-400 tabular-nums">
-            {probeResult.keyframes.length} {probeResult.keyframes.length === 1 ? 'IDR frame' : 'IDR frames'}
+            {probeResult.keyframes.length} {probeResult.keyframes.length === 1 ? unit : `${unit}s`}
             {probeResult.excludedNonIdrCount > 0 && (
               <> · {probeResult.excludedNonIdrCount} non-IDR skipped</>
             )}
@@ -160,15 +164,23 @@ const IdrControls = ({ useIdrFrames, onUseIdrFramesChange, idrProbeState }: IdrC
         )}
       </div>
 
+      {loading && (
+        <ProgressBar
+          percent={loading.progress?.phase === 'idr' ? loading.progress.percent : undefined}
+          label="Finding IDR frames / keyframes"
+          className="mt-2 h-2"
+        />
+      )}
+
       {useIdrFrames && idrProbeState?.status === 'failed' && (
         <p className="mt-2 text-xs text-amber-300">
-          Couldn&apos;t read IDR frames for this file. Uncheck &ldquo;Use IDR frames&rdquo; to trim freely.
+          Couldn&apos;t read IDR frames / keyframes for this file. Uncheck &ldquo;Use IDR frames / keyframes&rdquo; to trim freely.
         </p>
       )}
 
       {probeResult && probeResult.keyframes.length === 0 && (
         <p className="mt-2 text-xs text-amber-300">
-          No IDR frames were found in this video.
+          No {unit}s were found in this video.
         </p>
       )}
 
@@ -176,13 +188,13 @@ const IdrControls = ({ useIdrFrames, onUseIdrFramesChange, idrProbeState }: IdrC
         <p className="mt-2 text-xs text-amber-300">
           {probeResult.excludedNonIdrCount > 0
             ? `Only 1 IDR frame was found (at the start); ${probeResult.excludedNonIdrCount} non-IDR open-GOP keyframes were skipped, so this video can't be trimmed losslessly.`
-            : 'Only 1 IDR frame was found (at the start), so this video can\'t be trimmed without re-encoding.'}
+            : `Only 1 ${unit} was found (at the start), so this video can't be trimmed without re-encoding.`}
         </p>
       )}
 
       {probeResult && probeResult.keyframes.length >= 2 && (
         <p className="mt-2 text-xs leading-relaxed text-slate-400">
-          Start and end snap to exact IDR frames (or the end of the video) for frame-exact trimming without re-encoding.
+          Start and end snap to exact {unit}s (or the end of the video) for frame-exact trimming without re-encoding.
         </p>
       )}
     </div>
@@ -205,7 +217,7 @@ interface MediaEditorProps {
   /** The chosen part, or null for the whole file. */
   trim: Trim | null;
   onChange: (trim: Trim | null) => void;
-  /** Whether to offer the "Use IDR frames" lossless-cutting option (video outputs). */
+  /** Whether to offer the "Use IDR frames / keyframes" lossless-cutting option (video outputs). */
   allowIdrMode?: boolean;
   useIdrFrames?: boolean;
   onUseIdrFramesChange?: (enabled: boolean) => void;
