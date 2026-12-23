@@ -8,7 +8,7 @@
  */
 import React, { useState, useRef, useEffect, useCallback } from 'react';
 import { FFmpeg } from '@ffmpeg/ffmpeg';
-import { convertFile, loadFFmpeg, OUT_OF_MEMORY_ADVICE, type ConvertedFile } from '../utils/convertFile';
+import { ABORT_GRACE_MS, convertFile, loadFFmpeg, OUT_OF_MEMORY_ADVICE, type ConvertedFile } from '../utils/convertFile';
 import { markConversionEnded, markConversionStarted, takeUnfinishedConversion } from '../utils/unfinishedConversion';
 import OperationStatus from '../components/OperationStatus';
 import type { OperationProgress } from '../utils/progress';
@@ -162,20 +162,34 @@ const Homepage = (): React.JSX.Element => {
   // Identifies the running conversion. Cancelling sets it to null, and from then on
   // that conversion's progress updates are ignored (see isActive in onConvertClicked).
   const session = useRef<object | null>(null);
+  // Cooperative cancellation signal for the running conversion, plus a fallback timer that
+  // terminates the worker only if the core fails to unwind promptly.
+  const abortControllerRef = useRef<AbortController | null>(null);
+  const cancelFallbackRef = useRef<ReturnType<typeof setTimeout> | null>(null);
 
-  /** Stop FFmpeg immediately. Its worker can't be interrupted any other way. */
-  const stopWorker = () => {
+  const clearCancelFallback = useCallback(() => {
+    if (cancelFallbackRef.current !== null) {
+      clearTimeout(cancelFallbackRef.current);
+      cancelFallbackRef.current = null;
+    }
+  }, []);
+
+  /** Terminate the FFmpeg worker immediately (used on unmount, non-isolated cancel, or abort timeout). */
+  const stopWorker = useCallback(() => {
+    clearCancelFallback();
+    abortControllerRef.current?.abort();
+    abortControllerRef.current = null;
     session.current = null;
     const current = ffmpegRef.current;
     ffmpegRef.current = null;
     current?.terminate();
-  };
+  }, [clearCancelFallback]);
 
   // Create FFmpeg when the page opens, and stop it when the visitor leaves the page.
   useEffect(() => {
     ffmpegRef.current = new FFmpeg();
     return stopWorker;
-  }, []);
+  }, [stopWorker]);
 
   // The crash has been reported, so coming back to this page later doesn't report it again.
   // Then clear the mark whenever the visitor leaves the page normally.
@@ -362,9 +376,27 @@ const Homepage = (): React.JSX.Element => {
     selectFile(converted.file);
   };
 
-  /** Cancel the running conversion by stopping FFmpeg. A new instance is created on the next Convert. */
+  /**
+   * Cancel the running conversion cooperatively via AbortSignal when cross-origin isolated so
+   * the loaded WASM core stays warm for the next conversion, falling back to terminating the
+   * worker if it doesn't unwind within ABORT_GRACE_MS (or when SharedArrayBuffer is unavailable).
+   */
   const cancel = () => {
-    stopWorker();
+    session.current = null;
+    const controller = abortControllerRef.current;
+    const canAbortCooperatively = Boolean(
+      controller && globalThis.crossOriginIsolated === true && typeof SharedArrayBuffer !== 'undefined',
+    );
+    if (canAbortCooperatively && controller) {
+      controller.abort();
+      clearCancelFallback();
+      cancelFallbackRef.current = setTimeout(() => {
+        cancelFallbackRef.current = null;
+        stopWorker();
+      }, ABORT_GRACE_MS);
+    } else {
+      stopWorker();
+    }
     markConversionEnded();
     setIsConverting(false);
     setAlert({ severity: 'info', message: 'Conversion cancelled.' });
@@ -427,15 +459,20 @@ const Homepage = (): React.JSX.Element => {
       return;
     }
 
+    // If a previous cooperative cancel hasn't finished unwinding yet, replace the worker cleanly.
+    if (cancelFallbackRef.current !== null) stopWorker();
+
     // Show the command as it would be typed in a terminal.
     setFfmpegCommand(`ffmpeg ${formatCommand(ffmpegArgs)}`);
-    // FFmpeg is null after a cancel, so create a new instance if needed.
+    // Reuse the loaded worker when available; create a new one after a hard stop or crash.
     const ffmpeg = ffmpegRef.current ?? new FFmpeg();
     ffmpegRef.current = ffmpeg;
     // Mark this conversion as the current one. isActive() turns false if it's cancelled
     // or the page closes, and convertFile then stops reporting progress.
     const currentSession = {};
     session.current = currentSession;
+    const controller = new AbortController();
+    abortControllerRef.current = controller;
     const isActive = () => session.current === currentSession && ffmpegRef.current === ffmpeg;
     setLogs('');
     setOutput(null);
@@ -450,6 +487,7 @@ const Homepage = (): React.JSX.Element => {
       knownTimeline: !manualMode && !isImage,
       // When trimmed, a percentage is of the trimmed part.
       outputDuration: !manualMode && !isImage && offersTrim && trim ? trim.end - trim.start : undefined,
+      signal: controller.signal,
       isActive,
       onAlert: (severity, message) => setAlert({ severity, message }),
       onStatus: setStatus,
@@ -466,6 +504,11 @@ const Homepage = (): React.JSX.Element => {
         }
       },
     }).finally(() => {
+      // Cooperative cancel finished unwinding cleanly: keep the worker warm and cancel the kill timer.
+      if (abortControllerRef.current === controller) {
+        abortControllerRef.current = null;
+        clearCancelFallback();
+      }
       if (!isActive()) return;
       markConversionEnded();
       session.current = null;

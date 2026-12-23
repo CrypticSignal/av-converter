@@ -30,11 +30,14 @@ for patch in "$DEST"/patches/*.patch; do
   git apply "$patch"
 done
 
-# The same production builds upstream publishes as @ffmpeg/core and @ffmpeg/core-mt.
+# The same production builds upstream publishes as @ffmpeg/core (ST + JSPI) and @ffmpeg/core-mt.
 make prd
+make prd-jspi
 make prd-mt
 
 # The app only uses the ES module builds (0.13 has no separate ffmpeg-core.worker.js).
+mkdir -p "$DEST/st" "$DEST/jspi" "$DEST/mt"
 cp packages/core/dist/esm/ffmpeg-core.js packages/core/dist/esm/ffmpeg-core.wasm "$DEST/st/"
+cp packages/core/dist/esm/ffmpeg-core-jspi.js packages/core/dist/esm/ffmpeg-core-jspi.wasm "$DEST/jspi/"
 cp packages/core-mt/dist/esm/ffmpeg-core.js packages/core-mt/dist/esm/ffmpeg-core.wasm "$DEST/mt/"
 echo "Built ffmpeg.wasm $COMMIT into $DEST"
