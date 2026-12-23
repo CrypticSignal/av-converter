@@ -116,7 +116,7 @@ describe('buildVideoPreviewArgs', () => {
     expect(args).toEqual([
       '-i', '/preview-in/clip.wmv',
       '-threads', '4',
-      '-map', '0:v:0',
+      '-map', '0:V:0',
       '-map', '0:a:0?',
       '-vf', PREVIEW_SCALE_FILTER,
       '-c:v', 'libx264',
@@ -136,7 +136,7 @@ describe('buildVideoPreviewArgs', () => {
     const args = buildVideoPreviewArgs('/preview-in/clip.mkv', 'preview.mp4', 'remux');
     expect(args).toEqual([
       '-i', '/preview-in/clip.mkv',
-      '-map', '0:v:0',
+      '-map', '0:V:0',
       '-map', '0:a:0?',
       '-c:v', 'copy',
       '-c:a', 'aac', '-b:a', '96k', '-ac', '2', '-ar', '44100',
