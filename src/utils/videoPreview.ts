@@ -107,7 +107,7 @@ export const buildVideoPreviewArgs = (
   if (mode === 'remux') {
     return [
       '-i', inputPath,
-      '-map', '0:v:0',
+      '-map', '0:V:0',
       '-map', '0:a:0?',
       '-c:v', 'copy',
       ...commonTail,
@@ -117,7 +117,7 @@ export const buildVideoPreviewArgs = (
   return [
     '-i', inputPath,
     ...threads,
-    '-map', '0:v:0',
+    '-map', '0:V:0',
     '-map', '0:a:0?',
     '-vf', PREVIEW_SCALE_FILTER,
     '-c:v', 'libx264',

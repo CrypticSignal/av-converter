@@ -290,7 +290,7 @@ const VideoTrimmer = ({
     failed: activePreviewFailed = false,
   } = preview.url === activeUrl ? preview : {};
   const previewFailed = mediaKind === 'video'
-    ? (fallbackReady ? activePreviewFailed : nativeFailed)
+    ? (fallbackReady ? activePreviewFailed : nativeFailed || fallbackPreview !== null)
     : activePreviewFailed;
   const previewPending = mediaKind === 'video'
     && (fallbackPreview?.status === 'preparing' || fallbackPreview?.status === 'generating');
