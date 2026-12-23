@@ -537,6 +537,21 @@ export const videoContainerOf = (settings: FormatSettings, originalContainer?: C
   return chosen && containers.includes(chosen as Container) ? chosen as Container : containers[0];
 };
 
+/** Whether the resolved video container is using the selected video's original container. */
+export const usesOriginalContainer = (settings: FormatSettings, originalContainer?: Container): boolean =>
+  settings.videoContainer === 'original'
+  && Boolean(originalContainer && VIDEO_ENCODERS[videoEncoderOf(settings)].containers.includes(originalContainer));
+
+/**
+ * Default audio handling for a video container: stream-copy when keeping the input's original
+ * container (unless it forbids audio copy) or for MKV/NUT, else re-encode.
+ */
+export const defaultVideoAudioOf = (settings: FormatSettings, originalContainer?: Container): 'encode' | 'copy' => {
+  const container = CONTAINERS[videoContainerOf(settings, originalContainer)];
+  if (usesOriginalContainer(settings, originalContainer) && !container.noAudioCopy) return 'copy';
+  return container.defaultAudio ?? 'encode';
+};
+
 /**
  * How a re-encoded video's audio is encoded: the container's fixed audio, or the chosen audio
  * format if the container takes it, else the container's default. Undefined if it holds no audio.

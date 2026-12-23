@@ -1,6 +1,6 @@
 import { describe, expect, it } from 'vitest';
 import { createFFmpegArgs, createImageArgs, createVideoArgs, sanitizeFilename, STEREO_AT_MOST, type AudioTrack } from './createFFmpegArgs';
-import { CONTAINERS, VIDEO_ENCODERS, originalContainerOf, videoContainerOf } from '../videoEncoders';
+import { CONTAINERS, VIDEO_ENCODERS, defaultVideoAudioOf, originalContainerOf, videoContainerOf } from '../videoEncoders';
 import { DEFAULT_SETTINGS, type Codec, type FormatSettings } from '../formats';
 
 const run = (input: string, codec: Codec, settings: Partial<FormatSettings>, track: AudioTrack = 0, outputName = 'output') =>
@@ -293,6 +293,21 @@ describe('video encoders', () => {
     // Falls back to the encoder's default container when the input container is unsupported or unknown.
     expect(createVideoArgs('clip.mp4', { ...base, videoEncoder: 'gif' }, 'out', 0).outputFilename).toBe('out.gif');
     expect(createVideoArgs('clip.m4v', { ...base, videoEncoder: 'libx264' }, 'out', 0).outputFilename).toBe('out.mp4');
+  });
+
+  it('defaults video audio to copy when keeping the original container (unless audio copy is unsupported)', () => {
+    const base = { ...DEFAULT_SETTINGS, outputType: 'video' as const, videoEncoder: 'libx264' };
+    expect(defaultVideoAudioOf({ ...base, videoContainer: 'original' }, 'mp4')).toBe('copy');
+    expect(defaultVideoAudioOf({ ...base, videoContainer: 'original' }, 'mov')).toBe('copy');
+    // Containers that forbid audio copy still default to re-encode.
+    expect(defaultVideoAudioOf({ ...base, videoEncoder: 'dvvideo', videoContainer: 'original' }, 'dv')).toBe('encode');
+    // Falling back when no video is selected or encoder doesn't support the input container uses the fallback container's default.
+    expect(defaultVideoAudioOf({ ...base, videoContainer: 'original' }, undefined)).toBe('encode');
+    expect(defaultVideoAudioOf({ ...base, videoEncoder: 'libvpx', videoContainer: 'original' }, 'mp4')).toBe('encode');
+    // Explicit container picks keep their container defaults.
+    expect(defaultVideoAudioOf({ ...base, videoContainer: 'mp4' }, 'mp4')).toBe('encode');
+    expect(defaultVideoAudioOf({ ...base, videoContainer: 'mkv' }, 'mp4')).toBe('copy');
+    expect(defaultVideoAudioOf({ ...base, videoContainer: 'nut' }, 'mp4')).toBe('copy');
   });
 
   it('offers every container it lists, and each encoder\'s containers exist', () => {
