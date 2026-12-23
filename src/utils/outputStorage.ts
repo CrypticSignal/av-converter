@@ -13,13 +13,13 @@
  * - Each conversion has its own folder within it, so discarding a cancelled conversion's file
  *   can't delete the next conversion's, even one with the same name.
  *
- * Clearing up: a converted file is deleted a second after its download starts (convertFile.ts
- * does that, and explains why it's safe), and straight away if the conversion fails or is
- * cancelled (discardOutput). Nothing can be relied on to run when a tab closes or crashes,
- * though, so whatever a closed tab left behind is deleted the next time the site is opened
- * (removeAbandonedOutputs). To tell a closed tab from an open one, each tab holds a lock named
- * after its folder (the Web Locks API) for as long as it's open: the browser releases it when
- * the tab goes away, however that happens.
+ * Clearing up: a converted file stays on disk so the page can preview it, let the visitor download
+ * it again, or reuse it as the next input, and is deleted once replaced, cleared, or after a
+ * failed/cancelled conversion (discardOutput). Nothing can be relied on to run when a tab closes
+ * or crashes, though, so whatever a closed tab left behind is deleted the next time the site is
+ * opened (removeAbandonedOutputs). To tell a closed tab from an open one, each tab holds a lock
+ * named after its folder (the Web Locks API) for as long as it's open: the browser releases it
+ * when the tab goes away, however that happens.
  */
 
 /** The folder in the private storage that holds every tab's folder. */

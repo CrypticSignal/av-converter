@@ -13,6 +13,7 @@ import type { AlertSeverity } from '../components/Alert';
 import { nonnegative, OperationProgress } from './progress';
 import { downloadFile } from './downloadFile';
 import { DISK_FS, type DiskMountOptions } from './diskFileSystem';
+import { mimeTypeFor } from './mimeType';
 import { discardOutput, prepareOutputFolder, storedOutput } from './outputStorage';
 
 const loads = new WeakMap<FFmpeg, Promise<void>>();
@@ -176,10 +177,10 @@ export interface ConversionJob {
   onStatus: (value: OperationProgress) => void;
   onLog: (message: string) => void;
   /**
-   * Receives the converted file's object URL after its download starts, so the page can
-   * offer it again. The receiver then owns the URL and must revoke it. Only called when the
-   * converted file is held in memory: one kept on disk is deleted once its download has
-   * started (see DELETE_DELAY_MS), so it can't be offered again.
+   * Receives the converted file and its object URL after the download starts, so the page can
+   * preview it, offer it to download again, or reuse it as the next input. The receiver owns
+   * the URL (and must revoke it) as well as any OPFS `storageFolder` (calling `discardOutput`
+   * once the file is no longer needed).
    */
   onOutput: (output: ConvertedFile) => void;
 }
@@ -188,6 +189,12 @@ export interface ConvertedFile {
   url: string;
   filename: string;
   size: number;
+  /** Size of the input file that produced this output, for before/after comparison. */
+  inputSize: number;
+  /** The converted File (disk-backed in OPFS when available, or in-memory otherwise). */
+  file: File;
+  /** The OPFS folder holding this file when kept on disk. Call `discardOutput` when releasing it. */
+  storageFolder?: string[];
 }
 
 /**
@@ -198,28 +205,6 @@ export interface ConvertedFile {
  * far below this.
  */
 export const STALL_TIMEOUT_MS = 120_000;
-
-/**
- * How long after a converted file's download starts its copy on disk, in the browser's private
- * storage, is deleted. The download carries on reading the deleted file to the end.
- *
- * The browser never says when a download has started or finished, so this is a fixed wait. It
- * mustn't be too short: deleting the file before the browser has opened it cancels the
- * download. In Chromium on Linux that took a few milliseconds: of 20 downloads each, all failed
- * with no wait, 1 failed after 2 ms, and none failed from 5 ms up, even with every CPU core
- * busy, or for 2 GiB files deleted part-way through. A second leaves a wide margin, and is
- * short enough that the file is almost never left behind by a tab that's closed.
- *
- * This also relies on every download following a click on Convert. Chrome holds a tab's second
- * and later automatic downloads (ones the page starts with no recent click) behind a "Download
- * multiple files" prompt, and the file would be deleted before the user answered it. That
- * doesn't happen here: a conversion outlasts the 5 seconds for which Chrome counts a click as
- * the cause of what the page does, yet in a test of four conversions in a row in one tab, none
- * was held, so the click on Convert appears to reset Chrome's count. Anything that starts a
- * conversion without a click, such as converting several files in a row, would need this
- * reworked.
- */
-export const DELETE_DELAY_MS = 1000;
 
 /**
  * Why a conversion is tried again:
@@ -416,26 +401,33 @@ const convertOnce = async (ffmpeg: FFmpeg, job: ConversionJob, onDisk: boolean, 
       await withTimeout(ffmpeg, ffmpeg.unmount(OUTPUT_DIR));
       outputMounted = false;
       checkActive();
-      // A File that refers to the bytes on disk. The browser copies them to the downloads
-      // folder itself, so they never pass through the page's memory.
+      // A File that refers to the bytes on disk. The browser reads it directly for previews,
+      // downloads, or follow-up conversions without loading the bytes into memory.
       const stored = await storedOutput(outputFolder, outputFilename);
       checkActive();
-      const objectURL = URL.createObjectURL(stored);
-      downloadFile(objectURL, outputFilename);
-      // Delete the copy on disk once the browser has had time to open it for the download (see
-      // DELETE_DELAY_MS). The timer now looks after the folder, so it's forgotten here, or the
-      // clean-up at the end of this function would delete it straight away.
-      const downloadingFolder = outputFolder;
+      const mimeType = stored.type || mimeTypeFor(outputFilename);
+      const outputFile = mimeType && !stored.type
+        ? new File([stored], outputFilename, { type: mimeType, lastModified: stored.lastModified })
+        : stored;
+      const objectURL = URL.createObjectURL(outputFile);
+      // Hand ownership of the OPFS folder to the caller so the file stays available for preview,
+      // re-download, and chaining until replaced, cleared, or cleaned up after tab close.
+      const storageFolder = outputFolder;
       outputFolder = undefined;
-      setTimeout(() => {
-        URL.revokeObjectURL(objectURL);
-        void discardOutput(downloadingFolder);
-      }, DELETE_DELAY_MS);
+      onOutput({
+        url: objectURL,
+        filename: outputFilename,
+        size: outputFile.size,
+        inputSize: file.size,
+        file: outputFile,
+        storageFolder,
+      });
+      downloadFile(objectURL, outputFilename);
       onAlert('success', 'Done! The converted file should have started downloading.');
       report({ stage: 'Conversion complete' });
       return retry;
     }
-    // The output is in FFmpeg's memory, from where it's copied to the page and then into a Blob.
+    // The output is in FFmpeg's memory, from where it's copied to the page and then into a File.
     // Copying a large output out of the worker is where memory most often runs out.
     const fileData = await withTimeout(ffmpeg, ffmpeg.readFile(outputFilename));
     checkActive();
@@ -444,11 +436,17 @@ const convertOnce = async (ffmpeg: FFmpeg, job: ConversionJob, onDisk: boolean, 
     await withTimeout(ffmpeg, ffmpeg.deleteFile(outputFilename)).catch(() => {});
     checkActive();
     const bytes = fileData as Uint8Array;
-    // Blob only accepts views of a plain ArrayBuffer. slice() copies shared memory into one.
+    // File/Blob only accepts views of a plain ArrayBuffer. slice() copies shared memory into one.
     const blobPart = bytes.buffer instanceof ArrayBuffer ? bytes as Uint8Array<ArrayBuffer> : bytes.slice();
-    const blob = new Blob([blobPart]);
-    const objectURL = URL.createObjectURL(blob);
-    onOutput({ url: objectURL, filename: outputFilename, size: blob.size });
+    const outputFile = new File([blobPart], outputFilename, { type: mimeTypeFor(outputFilename) });
+    const objectURL = URL.createObjectURL(outputFile);
+    onOutput({
+      url: objectURL,
+      filename: outputFilename,
+      size: outputFile.size,
+      inputSize: file.size,
+      file: outputFile,
+    });
     downloadFile(objectURL, outputFilename);
     onAlert('success', 'Done! The converted file should have started downloading.');
     report({ stage: 'Conversion complete' });

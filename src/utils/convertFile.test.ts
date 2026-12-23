@@ -304,13 +304,8 @@ describe('convertFile', () => {
   });
 
   describe('keeping the converted file on disk', () => {
-    // The file on disk is deleted by a timer once its download has started.
-    beforeEach(() => vi.useFakeTimers());
-    afterEach(() => vi.useRealTimers());
-
-    it('has FFmpeg write the output to the browser\'s private storage, and downloads it from there', async () => {
+    it('has FFmpeg write the output to the browser\'s private storage, hands it to onOutput, and downloads it from there', async () => {
       keepOnDisk();
-      const { DELETE_DELAY_MS } = await importFresh();
       const ffmpeg = new FakeFFmpeg();
       const { alerts, statuses, onOutput } = await run(ffmpeg);
       // Our worker mounts a folder holding the file on disk, and FFmpeg writes there.
@@ -322,15 +317,20 @@ describe('convertFile', () => {
       // It's never copied out of FFmpeg's worker.
       expect(ffmpeg.readFile).not.toHaveBeenCalled();
       expect(downloadFile).toHaveBeenCalledWith(expect.stringMatching(/^blob:/), 'out.mp3');
-      // The page isn't given the file to offer again, as it's about to be deleted.
-      expect(onOutput).not.toHaveBeenCalled();
+      // The page receives the disk-backed File and its OPFS folder so it can preview, re-download,
+      // or chain it as the next input, and owns deleting the folder once done.
+      expect(onOutput).toHaveBeenCalledWith(expect.objectContaining({
+        url: expect.stringMatching(/^blob:/),
+        filename: 'out.mp3',
+        size: 'converted'.length,
+        inputSize: 'input'.length,
+        storageFolder: FOLDER,
+        file: expect.any(File),
+      }));
+      expect(onOutput.mock.calls[0][0].file.type).toBe('audio/mpeg');
+      expect(discardOutput).not.toHaveBeenCalled();
       expect(alerts.at(-1)?.[0]).toBe('success');
       expect(statuses.at(-1)).toBe('Conversion complete');
-      // The file stays until the browser has had time to open it for the download.
-      await vi.advanceTimersByTimeAsync(DELETE_DELAY_MS - 1);
-      expect(discardOutput).not.toHaveBeenCalled();
-      await vi.advanceTimersByTimeAsync(1);
-      expect(discardOutput).toHaveBeenCalledWith(FOLDER);
     });
 
     it('holds the output in memory where the browser has no private storage', async () => {
@@ -339,7 +339,14 @@ describe('convertFile', () => {
       expect(ffmpeg.mounts.map(([type]) => type)).toEqual(['WORKERFS']);
       expect(ffmpeg.execs).toEqual([['-i', '/input/in.wav', 'out.mp3']]);
       expect(ffmpeg.readFile).toHaveBeenCalledOnce();
-      expect(onOutput).toHaveBeenCalledOnce();
+      expect(onOutput).toHaveBeenCalledWith(expect.objectContaining({
+        filename: 'out.mp3',
+        size: 3,
+        inputSize: 'input'.length,
+        file: expect.any(File),
+      }));
+      expect(onOutput.mock.calls[0][0].storageFolder).toBeUndefined();
+      expect(onOutput.mock.calls[0][0].file.type).toBe('audio/mpeg');
     });
 
     it('holds the output in memory when the worker can\'t open the file on disk', async () => {
