@@ -131,7 +131,7 @@ interface VideoEncoder {
   /** The containers this encoder can be written to; the first is the default. */
   containers: Container[];
   /** FFmpeg arguments after `-c:v <encoder>`, e.g. its quality setting. */
-  args?: (settings: FormatSettings) => string[];
+  args?: (settings: FormatSettings, container?: Container) => string[];
   /** The encoder's own controls, if it has any. */
   Panel?: (props: { settings: FormatSettings; set: SetSetting }) => React.ReactNode;
   /** Shown under the encoder's settings, e.g. a size it always outputs. */
@@ -191,8 +191,8 @@ const fitInto = (width: number, height: number) =>
  * about CIF easily exceed that (720p fails even at the default quality). At 352x288, even
  * pure noise at the best quality stays under 57 kB per frame. AVI has no such limit.
  */
-const realMediaFit = (s: FormatSettings): string[] =>
-  videoContainerOf(s) === 'rm' ? ['-vf', fitInto(352, 288)] : [];
+const realMediaFit = (s: FormatSettings, container?: Container): string[] =>
+  (container ?? videoContainerOf(s)) === 'rm' ? ['-vf', fitInto(352, 288)] : [];
 const REAL_MEDIA_NOTE = 'In RealMedia (.rm), the video is resized to fit 352x288, as larger frames are too big for the format. AVI keeps the original size.';
 
 const COMMON_VIDEO = ['mkv', 'mov', 'avi', 'nut'] as const satisfies Container[];
@@ -426,15 +426,15 @@ export const VIDEO_ENCODERS: Record<string, VideoEncoder> = {
   wmv2: older('Windows Media Video 8 (wmv2)', ['wmv', 'avi', 'mkv', 'mov', 'nut'], withQscale),
   wmv1: older('Windows Media Video 7 (wmv1)', ['wmv', 'avi', 'mkv', 'mov', 'nut'], withQscale),
   rv20: older('RealVideo 2.0 (rv20)', ['rm', 'avi'], {
-    args: s => [...realMediaFit(s), ...qscale(s)],
+    args: (s, container) => [...realMediaFit(s, container), ...qscale(s)],
     Panel: QscalePanel,
     note: REAL_MEDIA_NOTE,
   }),
   rv10: older('RealVideo 1.0 (rv10)', ['rm', 'avi'], {
     // RealVideo 1.0's frame size must be a multiple of 16, so a few edge pixels may be cropped.
     // 352x288 already is.
-    args: s => {
-      const fit = realMediaFit(s);
+    args: (s, container) => {
+      const fit = realMediaFit(s, container);
       return [...(fit.length ? fit : ['-vf', 'crop=trunc(iw/16)*16:trunc(ih/16)*16']), ...qscale(s)];
     },
     Panel: QscalePanel,
@@ -518,19 +518,32 @@ export const DEFAULT_VIDEO_ENCODER = 'libx264';
 export const videoEncoderOf = (settings: FormatSettings): string =>
   Object.hasOwn(VIDEO_ENCODERS, settings.videoEncoder) ? settings.videoEncoder : DEFAULT_VIDEO_ENCODER;
 
-/** The chosen container if the encoder supports it, else the encoder's default. */
-export const videoContainerOf = (settings: FormatSettings): Container => {
+/** The input file's container if its extension is one of CONTAINERS, else undefined. */
+export const originalContainerOf = (inputFilename?: string): Container | undefined => {
+  if (!inputFilename) return undefined;
+  const dot = inputFilename.lastIndexOf('.');
+  if (dot === -1) return undefined;
+  const ext = inputFilename.slice(dot + 1).toLowerCase();
+  return Object.hasOwn(CONTAINERS, ext) ? ext as Container : undefined;
+};
+
+/**
+ * The chosen container if the encoder supports it, else the encoder's default.
+ * When `settings.videoContainer` is `'original'`, uses `originalContainer` if the encoder supports it.
+ */
+export const videoContainerOf = (settings: FormatSettings, originalContainer?: Container): Container => {
   const { containers } = VIDEO_ENCODERS[videoEncoderOf(settings)];
-  return containers.includes(settings.videoContainer as Container) ? settings.videoContainer as Container : containers[0];
+  const chosen = settings.videoContainer === 'original' ? originalContainer : settings.videoContainer;
+  return chosen && containers.includes(chosen as Container) ? chosen as Container : containers[0];
 };
 
 /**
  * How a re-encoded video's audio is encoded: the container's fixed audio, or the chosen audio
  * format if the container takes it, else the container's default. Undefined if it holds no audio.
  */
-export const videoAudioEncodingOf = (settings: FormatSettings):
+export const videoAudioEncodingOf = (settings: FormatSettings, originalContainer?: Container):
   { format?: VideoAudioFormat; label: string; args: string[]; stereoOnly?: true } | undefined => {
-  const container = CONTAINERS[videoContainerOf(settings)];
+  const container = CONTAINERS[videoContainerOf(settings, originalContainer)];
   if (container.fixedAudio) return container.fixedAudio;
   if (!container.audioFormats) return undefined;
   const format = container.audioFormats.includes(settings.videoAudioFormat as VideoAudioFormat)

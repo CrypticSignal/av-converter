@@ -1,6 +1,6 @@
 import { describe, expect, it } from 'vitest';
 import { createFFmpegArgs, createImageArgs, createVideoArgs, sanitizeFilename, STEREO_AT_MOST, type AudioTrack } from './createFFmpegArgs';
-import { CONTAINERS, VIDEO_ENCODERS } from '../videoEncoders';
+import { CONTAINERS, VIDEO_ENCODERS, originalContainerOf, videoContainerOf } from '../videoEncoders';
 import { DEFAULT_SETTINGS, type Codec, type FormatSettings } from '../formats';
 
 const run = (input: string, codec: Codec, settings: Partial<FormatSettings>, track: AudioTrack = 0, outputName = 'output') =>
@@ -263,6 +263,36 @@ describe('video encoders', () => {
   it('falls back to the encoder\'s default container, and the default encoder', () => {
     expect(video({ videoEncoder: 'libvpx-vp9', videoContainer: 'avi' }).outputFilename).toBe('output.webm');
     expect(video({ videoEncoder: 'no-such-encoder', videoContainer: 'mkv' }).ffmpegArgs).toContain('libx264');
+  });
+
+  it('extracts the original container from known video extensions', () => {
+    expect(originalContainerOf('movie.mkv')).toBe('mkv');
+    expect(originalContainerOf('clip.MOV')).toBe('mov');
+    expect(originalContainerOf('a.b.webm')).toBe('webm');
+    expect(originalContainerOf('clip.m4v')).toBeUndefined();
+    expect(originalContainerOf('song.mp3')).toBeUndefined();
+    expect(originalContainerOf('noext')).toBeUndefined();
+    expect(originalContainerOf(undefined)).toBeUndefined();
+  });
+
+  it('uses the original container when videoContainer is "original" and supported by the encoder', () => {
+    const base = { ...DEFAULT_SETTINGS, outputType: 'video' as const, videoContainer: 'original' };
+    expect(videoContainerOf({ ...base, videoEncoder: 'libx264' }, 'mkv')).toBe('mkv');
+    expect(videoContainerOf({ ...base, videoEncoder: 'libx264' }, undefined)).toBe('mp4');
+    // VP8 cannot be written to MP4, so it falls back to its default (WebM).
+    expect(videoContainerOf({ ...base, videoEncoder: 'libvpx' }, 'mp4')).toBe('webm');
+
+    expect(createVideoArgs('clip.MOV', { ...base, videoEncoder: 'libx264' }, 'out', 0).outputFilename).toBe('out.mov');
+    // Uses the original container's audio constraints and encoder-specific container rules.
+    expect(createVideoArgs('clip.webm', { ...base, videoEncoder: 'libvpx-vp9', videoAudioFormat: 'AAC' }, 'out', 0).ffmpegArgs)
+      .toEqual(expect.arrayContaining(['-c:a', 'libopus', 'out.webm']));
+    expect(() => createVideoArgs('clip.flv', { ...base, videoEncoder: 'libx264' }, 'out', 'all'))
+      .toThrow('valid audio track');
+    expect(createVideoArgs('clip.rm', { ...base, videoEncoder: 'rv20', videoAudio: 'none' }, 'out', 0).ffmpegArgs)
+      .toEqual(expect.arrayContaining(['-vf', expect.stringContaining('352:288'), 'out.rm']));
+    // Falls back to the encoder's default container when the input container is unsupported or unknown.
+    expect(createVideoArgs('clip.mp4', { ...base, videoEncoder: 'gif' }, 'out', 0).outputFilename).toBe('out.gif');
+    expect(createVideoArgs('clip.m4v', { ...base, videoEncoder: 'libx264' }, 'out', 0).outputFilename).toBe('out.mp4');
   });
 
   it('offers every container it lists, and each encoder\'s containers exist', () => {

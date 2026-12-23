@@ -42,7 +42,7 @@ export interface FormatSettings {
   /** 1..100 quality for lossy image formats (JPEG, WebP). */
   imageQuality: string;
   videoEncoder: string;
-  /** The container's extension, e.g. 'mp4'. Ignored if the encoder can't be written to it. */
+  /** The container's extension, e.g. 'mp4', or 'original' to keep the input video's container. Ignored if the encoder can't be written to it. */
   videoContainer: string;
   /** What happens to the audio: re-encoded to suit the container, copied as it is, or left out. */
   videoAudio: 'encode' | 'copy' | 'none';
@@ -106,7 +106,7 @@ export const DEFAULT_SETTINGS: FormatSettings = {
   imageFormat: 'webp',
   imageQuality: '82',
   videoEncoder: 'libx264',
-  videoContainer: 'mp4',
+  videoContainer: 'original',
   videoAudio: 'encode',
   videoAudioFormat: 'AAC',
   videoFps: 'original',
