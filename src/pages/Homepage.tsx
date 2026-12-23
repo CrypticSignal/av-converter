@@ -15,12 +15,12 @@ import type { OperationProgress } from '../utils/progress';
 import { allowsAllAudioTracks, createFFmpegArgs, createVideoArgs, videoHasAudio, type AudioTrack, type Trim } from '../utils/createFFmpegArgs';
 import { formatCommand } from '../utils/parseArgs';
 import { manualCommandArgs, videoThreadArgs } from '../utils/manualCommand';
-import { formatBytes } from '../utils/progress';
 import { loadSettings, saveSettings } from '../utils/savedSettings';
 import { probeFile, type StreamInfo } from '../utils/probeFile';
 import { isVideoFile } from '../utils/isVideoFile';
-import { freeOutputSpace, removeAbandonedOutputs } from '../utils/outputStorage';
+import { discardOutput, freeOutputSpace, removeAbandonedOutputs } from '../utils/outputStorage';
 import MediaInfoPanel, { type MediaInfoState } from '../components/MediaInfoPanel';
+import OutputPreview from '../components/OutputPreview';
 import { FORMATS, type Codec, type FormatSettings, type SetSetting } from '../formats';
 import { VideoEncoderSettings, VideoFormatPicker, useVideoAudioDefault } from '../components/VideoSettings';
 // General Components
@@ -118,15 +118,27 @@ const Homepage = (): React.JSX.Element => {
   // current file's information. (useRef holds a value without re-rendering when it changes.)
   const probeToken = useRef<object | null>(null);
 
-  // The last converted file, kept so it can be downloaded again from the link on the page.
+  // The last converted file (whether kept on disk in OPFS or held in memory), shown in
+  // <OutputPreview> for playback, re-download, or chaining as the next input.
   const [output, setOutput] = useState<ConvertedFile | null>(null);
-  // Only set when the file was held in memory: one written to disk, in the browser's private
-  // storage, is deleted once its download has started (see DELETE_DELAY_MS in convertFile.ts).
-  // The file is held in memory behind an object URL. Free it when it's replaced or the page
-  // closes. (The function an effect returns runs before the next effect, and on unmount.)
+  // If the user clicked "Use as input" on an OPFS-backed output, its folder is kept here so
+  // the output cleanup effect won't delete it while it's still being read as the input.
+  const inputStorageFolderRef = useRef<string[] | undefined>(undefined);
+  // Release the output's object URL and OPFS folder (unless promoted to input) when replaced or unmounted.
   useEffect(() => () => {
-    if (output) URL.revokeObjectURL(output.url);
+    if (!output) return;
+    URL.revokeObjectURL(output.url);
+    if (output.storageFolder && output.storageFolder !== inputStorageFolderRef.current) {
+      void discardOutput(output.storageFolder);
+    }
   }, [output]);
+  // Release any OPFS folder still backing a chained input when the page unmounts.
+  useEffect(() => () => {
+    if (inputStorageFolderRef.current) {
+      void discardOutput(inputStorageFolderRef.current);
+      inputStorageFolderRef.current = undefined;
+    }
+  }, []);
 
   // The FFmpeg instance, which runs in a background worker.
   const ffmpegRef = useRef<FFmpeg | null>(null);
@@ -225,10 +237,8 @@ const Homepage = (): React.JSX.Element => {
   // Event handlers.
   // ---------------------------------------------------------------------------
 
-  /** Called when a file is picked or dropped. */
-  const onFile = (currentFile: File | undefined) => {
-    // The input can't change during a conversion.
-    if (session.current) return;
+  /** Select `currentFile` as the active input and start probing it. */
+  const selectFile = (currentFile: File | undefined) => {
     // Forget the previous file's information and track choice.
     probeToken.current = null;
     setMediaInfo(null);
@@ -257,6 +267,31 @@ const Homepage = (): React.JSX.Element => {
       info => { if (probeActive()) setMediaInfo({ status: 'ready', info }); },
       () => { if (probeActive()) setMediaInfo({ status: 'failed' }); },
     );
+  };
+
+  /** Called when a file is picked or dropped. */
+  const onFile = (currentFile: File | undefined) => {
+    // The input can't change during a conversion.
+    if (session.current) return;
+    if (inputStorageFolderRef.current) {
+      void discardOutput(inputStorageFolderRef.current);
+      inputStorageFolderRef.current = undefined;
+    }
+    selectFile(currentFile);
+  };
+
+  /** Chain the completed conversion directly as the next input without copying it into memory. */
+  const onUseOutputAsInput = (converted: ConvertedFile) => {
+    if (session.current) return;
+    const previousInputFolder = inputStorageFolderRef.current;
+    // Transfer OPFS ownership to the input slot before clearing `output`, so the cleanup
+    // effect keeps this folder alive while it backs the new input.
+    inputStorageFolderRef.current = converted.storageFolder;
+    if (previousInputFolder && previousInputFolder !== converted.storageFolder) {
+      void discardOutput(previousInputFolder);
+    }
+    setOutput(null);
+    selectFile(converted.file);
   };
 
   /** Cancel the running conversion by stopping FFmpeg. A new instance is created on the next Convert. */
@@ -329,10 +364,14 @@ const Homepage = (): React.JSX.Element => {
       // Keep only the last 100,000 characters of the log, so a long conversion can't use up memory.
       onLog: message => setLogs(previous => (previous + message + '\n').slice(-100_000)),
       onOutput: converted => {
-        // Keep the converted file for the "download again" link, or free it if this
+        // Keep the converted file for preview, re-download, and chaining, or free it if this
         // conversion was cancelled meanwhile.
-        if (isActive()) setOutput(converted);
-        else URL.revokeObjectURL(converted.url);
+        if (isActive()) {
+          setOutput(converted);
+        } else {
+          URL.revokeObjectURL(converted.url);
+          if (converted.storageFolder) void discardOutput(converted.storageFolder);
+        }
       },
     }).finally(() => {
       if (!isActive()) return;
@@ -520,16 +559,12 @@ const Homepage = (): React.JSX.Element => {
 
         {alert && <Alert severity={alert.severity} className="mt-4">{alert.message}</Alert>}
 
-        {/* A link to download the converted file again, in case the automatic download was blocked.
-            Only for a file held in memory: one written to disk has been deleted by now. */}
         {output && !isConverting && (
-          <p className="mt-4 text-sm text-slate-400">
-            If the download didn't start,{' '}
-            <a href={output.url} download={output.filename} className="underline text-cyan-300 hover:text-cyan-200">
-              download {output.filename}
-            </a>{' '}
-            ({formatBytes(output.size)}).
-          </p>
+          <OutputPreview
+            output={output}
+            onUseAsInput={onUseOutputAsInput}
+            onClear={() => setOutput(null)}
+          />
         )}
       </div>
     </div>
