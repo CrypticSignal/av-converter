@@ -8,13 +8,14 @@ interface FileInputProps {
   disabled?: boolean;
 }
 
-// Any audio or video type, plus extensions browsers often don't map to one.
+// Any audio, video, or image type, plus extensions browsers often don't map to one.
 const ACCEPT = [
-  "audio/*", "video/*",
-  ".3g2", ".3gp", ".aac", ".ac3", ".adpcm", ".aif", ".aifc", ".aiff", ".amr", ".ape", ".asf", ".au", ".avi",
-  ".caf", ".dts", ".dtshd", ".eac3", ".f4v", ".flac", ".flv", ".m2ts", ".m4a", ".m4b", ".m4v", ".mka", ".mkv",
-  ".mlp", ".mov", ".mp2", ".mp3", ".mp4", ".mpeg", ".mpg", ".mts", ".oga", ".ogg", ".ogv", ".opus", ".ra",
-  ".rm", ".spx", ".thd", ".ts", ".tta", ".vob", ".w64", ".wav", ".webm", ".wma", ".wmv", ".wv",
+  "audio/*", "video/*", "image/*",
+  ".3g2", ".3gp", ".aac", ".ac3", ".adpcm", ".aif", ".aifc", ".aiff", ".amr", ".ape", ".asf", ".au", ".avi", ".avif",
+  ".bmp", ".caf", ".dts", ".dtshd", ".eac3", ".f4v", ".flac", ".flv", ".gif", ".heic", ".heif", ".jpeg", ".jpg",
+  ".m2ts", ".m4a", ".m4b", ".m4v", ".mka", ".mkv", ".mlp", ".mov", ".mp2", ".mp3", ".mp4", ".mpeg", ".mpg", ".mts",
+  ".oga", ".ogg", ".ogv", ".opus", ".png", ".ra", ".rm", ".spx", ".thd", ".tif", ".tiff", ".ts", ".tta", ".vob",
+  ".w64", ".wav", ".webm", ".webp", ".wma", ".wmv", ".wv",
 ].join(",");
 
 const FileInput: React.FC<FileInputProps> = ({ onFile, filename, disabled = false }) => {
@@ -78,7 +79,7 @@ const FileInput: React.FC<FileInputProps> = ({ onFile, filename, disabled = fals
         />
       </label>
       <p className="text-sm text-slate-400 mt-3">
-        {dragging ? "Drop to select this file" : filename ? "Click to choose another file, or drop one here" : "or drag and drop any audio or video file here"}
+        {dragging ? "Drop to select this file" : filename ? "Click to choose another file, or drop one here" : "or drag and drop any audio, video or image file here"}
       </p>
     </div>
   );

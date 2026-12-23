@@ -10,6 +10,7 @@
     "@base-ui/react": "1.9.0",
     "@ffmpeg/ffmpeg": "^0.13.0",
     "@ffmpeg/util": "^0.13.0",
+    "libheif-js": "^1.23.7",
     "react": "^19.3.1",
     "react-dom": "^19.3.1",
     "react-router-dom": "^7.18.5"

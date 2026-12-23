@@ -55,13 +55,13 @@ export const parseTime = (input: string): number | null => {
 
 interface VideoTrimmerProps {
   file: File;
-  /** Whether to show a video or audio preview element. */
-  mediaKind?: 'video' | 'audio';
+  /** Whether to show a video, audio, or still image preview element. */
+  mediaKind?: 'video' | 'audio' | 'image';
   /** From ffprobe, if it has read the file. Otherwise the preview's own duration is used. */
   duration?: number;
   /** Set when ffprobe couldn't read the file, so the length is only known if the preview loads. */
   probeFailed?: boolean;
-  /** Probed video dimensions (used for crop pixel readouts). */
+  /** Probed media dimensions (used for crop pixel readouts). */
   width?: number;
   height?: number;
   /** Probed video frame rate (enables frame-level stepping). */
@@ -69,7 +69,11 @@ interface VideoTrimmerProps {
   /** The chosen part, or null for the whole file. */
   trim: Trim | null;
   onChange: (trim: Trim | null) => void;
-  /** Whether to offer interactive crop and rotate tools (re-encoded video only). */
+  /** True when capturing a single frame from a video instead of trimming a range. */
+  frameCaptureMode?: boolean;
+  frameTime?: number;
+  onFrameTimeChange?: (seconds: number) => void;
+  /** Whether to offer interactive crop and rotate tools (re-encoded video or image). */
   allowTransform?: boolean;
   crop?: CropRect | null;
   onCropChange?: (crop: CropRect | null) => void;
@@ -87,6 +91,9 @@ const VideoTrimmer = ({
   fps,
   trim,
   onChange,
+  frameCaptureMode = false,
+  frameTime = 0,
+  onFrameTimeChange,
   allowTransform = false,
   crop = null,
   onCropChange,
@@ -94,6 +101,7 @@ const VideoTrimmer = ({
   onRotateChange,
 }: VideoTrimmerProps) => {
   const mediaRef = useRef<HTMLVideoElement | HTMLAudioElement | null>(null);
+  const imageRef = useRef<HTMLImageElement | null>(null);
   // The file is played straight from disk through an object URL; nothing is copied.
   const url = useMemo(() => URL.createObjectURL(file), [file]);
   useEffect(() => () => URL.revokeObjectURL(url), [url]);
@@ -120,9 +128,10 @@ const VideoTrimmer = ({
   const [rotateMode, setRotateMode] = useState(false);
   const [cropAspect, setCropAspect] = useState('free');
   const [frozenFrameUrl, setFrozenFrameUrl] = useState<string | null>(null);
-  // Draft strings while editing the Start/End text boxes directly.
+  // Draft strings while editing the Start/End or Frame timestamp text boxes directly.
   const [editingStart, setEditingStart] = useState<string | null>(null);
   const [editingEnd, setEditingEnd] = useState<string | null>(null);
+  const [editingFrame, setEditingFrame] = useState<string | null>(null);
 
   const duration = probedDuration ?? previewDuration;
   const naturalWidth = width ?? previewWidth;
@@ -130,25 +139,28 @@ const VideoTrimmer = ({
   const start = trim?.start ?? 0;
   const end = trim?.end ?? duration ?? 0;
 
-  const canFrameStep = Boolean(fps && fps > 0 && mediaKind === 'video');
+  const isVisual = mediaKind === 'video' || mediaKind === 'image';
+  const canFrameStep = Boolean(fps && fps > 0 && mediaKind === 'video' && !frameCaptureMode);
   const effectiveUnit = canFrameStep ? trimUnit : 'time';
-  const showCropMode = allowTransform && mediaKind === 'video' && !previewFailed && cropMode;
-  const showRotateMode = allowTransform && mediaKind === 'video' && !previewFailed && rotateMode;
+  const showCropMode = allowTransform && isVisual && !previewFailed && cropMode;
+  const showRotateMode = allowTransform && isVisual && !previewFailed && rotateMode;
 
   const rotatedDims = rotatedDimensions(naturalWidth, naturalHeight, rotate);
   const activeAspectRatio = ASPECT_PRESETS.find(preset => preset.id === cropAspect)?.ratio ?? null;
   const activeCropFilter = resolveCropFilter(crop, naturalWidth, naturalHeight, rotate);
   const hasCrop = Boolean(activeCropFilter);
 
-  /** Capture the current video frame rotated by `angle` so CropOverlay aligns with the rotated image. */
+  /** Capture the current video frame or image rotated by `angle` so CropOverlay aligns with it. */
   const captureFrame = useCallback((angle: number) => {
-    const el = mediaRef.current;
-    if (!(el instanceof HTMLVideoElement) || el.videoWidth <= 0 || el.videoHeight <= 0) {
+    const source = mediaKind === 'image' ? imageRef.current : mediaRef.current;
+    const isImg = source instanceof HTMLImageElement;
+    const isVid = source instanceof HTMLVideoElement;
+    const w = isImg ? source.naturalWidth : isVid ? source.videoWidth : 0;
+    const h = isImg ? source.naturalHeight : isVid ? source.videoHeight : 0;
+    if (!source || (!isImg && !isVid) || w <= 0 || h <= 0) {
       setFrozenFrameUrl(null);
       return;
     }
-    const w = el.videoWidth;
-    const h = el.videoHeight;
     const deg = ((angle % 360) + 360) % 360;
     const rad = (deg * Math.PI) / 180;
     const cos = Math.abs(Math.cos(rad));
@@ -166,13 +178,13 @@ const VideoTrimmer = ({
     ctx.fillRect(0, 0, canvas.width, canvas.height);
     ctx.translate(canvas.width / 2, canvas.height / 2);
     ctx.rotate(rad);
-    ctx.drawImage(el, (-w * scale) / 2, (-h * scale) / 2, w * scale, h * scale);
+    ctx.drawImage(source, (-w * scale) / 2, (-h * scale) / 2, w * scale, h * scale);
     try {
       setFrozenFrameUrl(canvas.toDataURL('image/jpeg', 0.85));
     } catch {
       setFrozenFrameUrl(null);
     }
-  }, []);
+  }, [mediaKind]);
 
   /** Save a new part; the whole file counts as no trim. */
   const set = (newStart: number, newEnd: number) => {
@@ -265,8 +277,8 @@ const VideoTrimmer = ({
 
   return (
     <div className="text-left">
-      {/* Crop & Rotate toolbar for re-encoded video outputs */}
-      {allowTransform && mediaKind === 'video' && !previewFailed && (
+      {/* Crop & Rotate toolbar for re-encoded video or image outputs */}
+      {allowTransform && isVisual && !previewFailed && (
         <div className="mb-3 flex flex-wrap items-center justify-between gap-2">
           <div className="flex flex-wrap items-center gap-2">
             <Button
@@ -319,6 +331,34 @@ const VideoTrimmer = ({
               }
             }}
           />
+        ) : mediaKind === 'image' ? (
+          <div className="relative flex justify-center rounded-xl bg-black/50 overflow-hidden p-1">
+            <div className="relative inline-block max-h-80 max-w-full">
+              <img
+                ref={imageRef}
+                src={isEditingFrame && frozenFrameUrl ? frozenFrameUrl : url}
+                alt={file.name}
+                className="block max-h-80 max-w-full rounded-lg object-contain select-none"
+                draggable={false}
+                onLoad={event => {
+                  const el = event.currentTarget;
+                  if (!isEditingFrame && el.naturalWidth > 0 && el.naturalHeight > 0) {
+                    updatePreview({ width: el.naturalWidth, height: el.naturalHeight });
+                  }
+                }}
+                onError={() => updatePreview({ failed: true })}
+              />
+              {showCropMode && crop && onCropChange && (
+                <CropOverlay
+                  crop={crop}
+                  onChange={onCropChange}
+                  naturalWidth={rotatedDims?.width}
+                  naturalHeight={rotatedDims?.height}
+                  aspectRatio={activeAspectRatio}
+                />
+              )}
+            </div>
+          </div>
         ) : (
           <div className="relative flex justify-center rounded-xl bg-black overflow-hidden">
             <video
@@ -336,16 +376,24 @@ const VideoTrimmer = ({
                   ...(el.videoWidth > 0 && el.videoHeight > 0 ? { width: el.videoWidth, height: el.videoHeight } : {}),
                 });
               }}
-              onSeeked={() => {
+              onSeeked={event => {
+                if (frameCaptureMode && onFrameTimeChange) {
+                  onFrameTimeChange(event.currentTarget.currentTime);
+                }
                 if (showCropMode || showRotateMode) captureFrame(rotate);
               }}
               onError={() => updatePreview({ failed: true })}
               onPlay={event => {
+                if (frameCaptureMode) return;
                 const element = event.currentTarget;
                 if (element.currentTime < start || element.currentTime >= end - 0.05) element.currentTime = start;
               }}
               onTimeUpdate={event => {
                 const element = event.currentTarget;
+                if (frameCaptureMode) {
+                  onFrameTimeChange?.(element.currentTime);
+                  return;
+                }
                 if (!element.paused && element.currentTime >= end) {
                   element.pause();
                   element.currentTime = end;
@@ -378,7 +426,9 @@ const VideoTrimmer = ({
         )
       ) : (
         <SettingNote>
-          This browser can&apos;t preview this file, but you can still choose the part to convert.
+          {mediaKind === 'image'
+            ? 'This browser can\'t preview this image format, but FFmpeg can still convert it.'
+            : 'This browser can\'t preview this file, but you can still choose the part to convert.'}
         </SettingNote>
       )}
 
@@ -431,8 +481,62 @@ const VideoTrimmer = ({
         </div>
       )}
 
-      {/* Trim slider & exact timestamp inputs */}
-      {duration ? <>
+      {/* Single-frame picker when converting a video to an image */}
+      {mediaKind === 'video' && frameCaptureMode && (
+        duration ? (
+          <div className="mt-5 space-y-3">
+            <div role="group" aria-label="Frame timestamp" className="px-2">
+              <Slider
+                getAriaLabel={() => 'Frame timestamp'}
+                value={Math.min(duration, Math.max(0, frameTime))}
+                min={0}
+                max={duration}
+                step={fps && fps > 0 ? 1 / fps : 0.05}
+                largeStep={duration / 20}
+                formatValue={formatTime}
+                onChange={value => {
+                  setEditingFrame(null);
+                  onFrameTimeChange?.(value);
+                  seek(value);
+                }}
+              />
+            </div>
+            <div className="flex flex-wrap items-center justify-between gap-2 text-xs text-slate-400">
+              <label className="inline-flex items-center gap-2">
+                <span>Capture frame at</span>
+                <input
+                  type="text"
+                  aria-label="Capture frame timestamp"
+                  value={editingFrame ?? formatTime(frameTime)}
+                  onFocus={() => setEditingFrame(formatTime(frameTime))}
+                  onChange={e => setEditingFrame(e.target.value)}
+                  onBlur={e => {
+                    const parsed = parseTime(e.target.value);
+                    setEditingFrame(null);
+                    if (parsed !== null) {
+                      const clamped = Math.max(0, Math.min(duration, parsed));
+                      onFrameTimeChange?.(clamped);
+                      seek(clamped);
+                    }
+                  }}
+                  onKeyDown={e => { if (e.key === 'Enter') e.currentTarget.blur(); }}
+                  className="w-24 rounded-lg border border-white/12 bg-white/[0.04] px-2 py-1 text-center font-mono text-xs text-slate-100 tabular-nums outline-none focus:border-violet-400"
+                />
+              </label>
+              <span>Scrub the video or drag the slider to pick the frame to save.</span>
+            </div>
+          </div>
+        ) : (
+          <SettingNote>
+            {previewFailed && probeFailed
+              ? 'The video\'s length couldn\'t be read. The first frame will be captured.'
+              : 'Reading the video\'s length...'}
+          </SettingNote>
+        )
+      )}
+
+      {/* Trim slider & exact timestamp inputs (for audio & video outputs, not still images or frame capture) */}
+      {mediaKind !== 'image' && !frameCaptureMode && (duration ? <>
         <div role="group" aria-label="Part to convert" className="mt-7 mb-2 px-2">
           <Slider
             getAriaLabel={index => (index === 0 ? 'Start' : 'End')}
@@ -508,7 +612,7 @@ const VideoTrimmer = ({
             ? 'The file\'s length couldn\'t be read, so it can\'t be trimmed. The whole file will be converted.'
             : 'Reading the file\'s length...'}
         </SettingNote>
-      )}
+      ))}
     </div>
   );
 };

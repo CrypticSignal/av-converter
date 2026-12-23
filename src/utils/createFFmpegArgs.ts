@@ -139,8 +139,8 @@ export const resolveCropFilter = (
   if (!dims) return null;
   const isFullFrame = crop.x <= 0.005 && crop.y <= 0.005 && crop.w >= 0.99 && crop.h >= 0.99;
   if (isFullFrame) return null;
-  const x = evenFloor(Math.max(0, Math.min(0.98, crop.x)) * dims.width);
-  const y = evenFloor(Math.max(0, Math.min(0.98, crop.y)) * dims.height);
+  const x = Math.max(0, Math.floor(Math.max(0, Math.min(0.98, crop.x)) * dims.width / 2) * 2);
+  const y = Math.max(0, Math.floor(Math.max(0, Math.min(0.98, crop.y)) * dims.height / 2) * 2);
   const w = evenFloor(Math.min(dims.width - x, Math.max(2, crop.w * dims.width)));
   const h = evenFloor(Math.min(dims.height - y, Math.max(2, crop.h * dims.height)));
   return `crop=${w}:${h}:${x}:${y}`;
@@ -360,4 +360,66 @@ export const createFFmpegArgs = (
   // keep the input's own container have no such problem.
   const genpts = keepVideo && extension === '.mkv' ? ['-fflags', '+genpts'] : [];
   return { ffmpegArgs: [...genpts, ...seek, '-i', inputFilename, ...length, ...args, outputFilename], outputFilename };
+};
+
+export interface ImageConvertOptions {
+  /** True when grabbing a single frame from a video input. */
+  isVideoInput?: boolean;
+  /** Timestamp in seconds to extract when capturing a video frame. */
+  frameTime?: number;
+  crop?: CropRect | null;
+  /** Clockwise rotation angle in degrees (-180..180). */
+  rotate?: number;
+  width?: number;
+  height?: number;
+}
+
+/**
+ * Build FFmpeg arguments to convert a still image or extract a single frame from a video
+ * to PNG, JPEG, WebP, or GIF, applying optional rotation, crop, and resize filters.
+ */
+export const createImageArgs = (
+  inputFilename: string,
+  settings: FormatSettings,
+  outputName: string,
+  options: ImageConvertOptions = {},
+): { ffmpegArgs: string[]; outputFilename: string } => {
+  const format = settings.imageFormat;
+  const seek = options.isVideoInput && options.frameTime && options.frameTime > 0
+    ? ['-ss', seconds(options.frameTime)]
+    : [];
+
+  const filters: string[] = [];
+  const rotate = resolveRotateFilter(options.rotate);
+  if (rotate) filters.push(rotate);
+  const crop = resolveCropFilter(options.crop, options.width, options.height, options.rotate);
+  if (crop) filters.push(crop);
+  const width = resolveScaleAxis(settings.videoWidth, settings.videoWidthCustom, 'iw');
+  const height = resolveScaleAxis(settings.videoHeight, settings.videoHeightCustom, 'ih');
+  if (width || height) filters.push(`scale=${width ?? -2}:${height ?? -2}`);
+
+  const args: string[] = [];
+  if (format === 'gif') {
+    const palette = 'split[a][b];[a]palettegen[p];[b][p]paletteuse';
+    args.push('-vf', filters.length ? `${filters.join(',')},${palette}` : palette);
+  } else if (filters.length) {
+    args.push('-vf', filters.join(','));
+  }
+
+  const quality = Math.max(1, Math.min(100, Math.round(Number(settings.imageQuality) || 82)));
+  if (format === 'jpg') {
+    // Map 1..100 quality -> FFmpeg MJPEG -q:v 31..2 (lower is better quality).
+    const q = Math.max(2, Math.min(31, Math.round(31 - ((quality - 1) / 99) * 29)));
+    args.push('-q:v', String(q));
+  } else if (format === 'webp') {
+    args.push('-quality', String(quality));
+  }
+
+  if (options.isVideoInput) args.push('-frames:v', '1');
+
+  const outputFilename = `${sanitizeFilename(outputName)}.${format}`;
+  return {
+    ffmpegArgs: [...seek, '-i', inputFilename, ...args, outputFilename],
+    outputFilename,
+  };
 };
