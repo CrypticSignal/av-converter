@@ -11,7 +11,7 @@ import { FFmpeg } from '@ffmpeg/ffmpeg';
 import { ABORT_GRACE_MS, convertFile, loadFFmpeg, OUT_OF_MEMORY_ADVICE, type ConvertedFile } from '../utils/convertFile';
 import { markConversionEnded, markConversionStarted, takeUnfinishedConversion } from '../utils/unfinishedConversion';
 import OperationStatus from '../components/OperationStatus';
-import type { OperationProgress } from '../utils/progress';
+import { formatBytes, type OperationProgress } from '../utils/progress';
 import {
   allowsAllAudioTracks,
   createFFmpegArgs,
@@ -23,7 +23,8 @@ import {
   type Trim,
 } from '../utils/createFFmpegArgs';
 import { formatCommand } from '../utils/parseArgs';
-import { manualCommandArgs, videoThreadArgs } from '../utils/manualCommand';
+import { extractManualTail, manualCommandArgs, videoThreadArgs } from '../utils/manualCommand';
+import { estimateOutputBytes } from '../utils/estimateOutputSize';
 import { loadSettings, saveSettings } from '../utils/savedSettings';
 import { probeFile, type StreamInfo } from '../utils/probeFile';
 import { isImageFile, isVideoFile } from '../utils/isVideoFile';
@@ -124,6 +125,11 @@ const Homepage = (): React.JSX.Element => {
   // Manual mode: the user types everything after `ffmpeg -i <input>` themselves.
   const [manualCommandInput, setManualCommandInput] = useState('');
   const [manualMode, setManualMode] = useState(false);
+  const [copiedCommand, setCopiedCommand] = useState(false);
+  const copyTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
+  useEffect(() => () => {
+    if (copyTimerRef.current !== null) clearTimeout(copyTimerRef.current);
+  }, []);
 
   // Conversion progress and FFmpeg's log output, shown by <OperationStatus>.
   const [status, setStatus] = useState<OperationProgress>({ stage: 'Ready' });
@@ -289,6 +295,84 @@ const Homepage = (): React.JSX.Element => {
 
   // Picking a video container sets its default audio handling.
   useVideoAudioDefault(settings, update);
+
+  // Live FFmpeg command preview computed reactively from the current UI settings.
+  const livePreview = (() => {
+    if (!file || manualMode || !outputName.trim()) return null;
+    try {
+      const activeTrim = offersTrim ? trim ?? undefined : undefined;
+      const result = isImage
+        ? createImageArgs(file.name, settings, outputName.trim(), {
+            isVideoInput: !isImageInput,
+            frameTime: frameCaptureMode ? frameTime : undefined,
+            crop: allowTransform ? crop : null,
+            rotate: allowTransform ? rotate : 0,
+            width: videoStream?.width,
+            height: videoStream?.height,
+          })
+        : isVideo
+          ? createVideoArgs(
+              file.name,
+              settings,
+              outputName.trim(),
+              audioTrack,
+              videoThreadArgs(),
+              activeTrim,
+              {
+                crop: allowTransform ? crop : null,
+                rotate: allowTransform ? rotate : 0,
+                width: videoStream?.width,
+                height: videoStream?.height,
+                fps: videoStream?.fps,
+                duration: probedInfo?.duration,
+              },
+            )
+          : createFFmpegArgs(file.name, codec, effectiveSettings, outputName.trim(), audioTrack, activeTrim);
+      return {
+        args: result.ffmpegArgs,
+        outputFilename: result.outputFilename,
+        command: `ffmpeg ${formatCommand(result.ffmpegArgs)}`,
+      };
+    } catch {
+      return null;
+    }
+  })();
+
+  // Rough output size estimate shown near the output filename as settings change.
+  const estimatedBytes = file && !manualMode
+    ? estimateOutputBytes({
+        fileSize: file.size,
+        codec,
+        settings: effectiveSettings,
+        hasVideoStream,
+        isImageInput,
+        duration: probedInfo?.duration,
+        width: videoStream?.width,
+        height: videoStream?.height,
+        fps: videoStream?.fps,
+        trim: offersTrim && !isImage ? trim : null,
+        crop: allowTransform ? crop : null,
+        rotate: allowTransform ? rotate : 0,
+      })
+    : null;
+
+  const copyPreviewCommand = () => {
+    if (!livePreview) return;
+    void navigator.clipboard?.writeText(livePreview.command).then(() => {
+      setCopiedCommand(true);
+      if (copyTimerRef.current !== null) clearTimeout(copyTimerRef.current);
+      copyTimerRef.current = setTimeout(() => {
+        setCopiedCommand(false);
+        copyTimerRef.current = null;
+      }, 1500);
+    }).catch(() => {});
+  };
+
+  const editInManualMode = () => {
+    if (!livePreview || !file) return;
+    setManualCommandInput(extractManualTail(livePreview.args, file.name));
+    setManualMode(true);
+  };
 
   // ---------------------------------------------------------------------------
   // Event handlers.
@@ -677,6 +761,14 @@ const Homepage = (): React.JSX.Element => {
                   spellCheck={false}
                   maxLength={200}
                   className="mx-auto my-3 max-w-80"
+                  helperText={(livePreview || estimatedBytes !== null) && (
+                    <span className="flex flex-wrap items-center justify-between gap-2 tabular-nums">
+                      {livePreview && <span className="font-mono text-slate-300 truncate">{livePreview.outputFilename}</span>}
+                      {estimatedBytes !== null && (
+                        <span className="text-slate-400">Est. ~{formatBytes(estimatedBytes)}</span>
+                      )}
+                    </span>
+                  )}
                 />
               </Step>
             </>
@@ -689,6 +781,26 @@ const Homepage = (): React.JSX.Element => {
             makes the converted file about as large, and the browser may run out of memory while saving it.
             Closing other tabs can help.
           </Alert>
+        )}
+
+        {/* Live FFmpeg command preview before converting, with Copy and "Edit in manual mode". */}
+        {!manualMode && livePreview && !isConverting && (
+          <section aria-label="Command preview" className="mt-5 text-left rounded-xl bg-black/40 ring-1 ring-white/10 p-3">
+            <div className="flex flex-wrap items-center justify-between gap-2 mb-2">
+              <span className="text-xs font-medium text-slate-400">Command preview</span>
+              <div className="flex items-center gap-1">
+                <Button variant="text" onClick={copyPreviewCommand} className="px-2.5 py-0.5 text-xs">
+                  {copiedCommand ? 'Copied!' : 'Copy'}
+                </Button>
+                <Button variant="text" onClick={editInManualMode} className="px-2.5 py-0.5 text-xs">
+                  Edit in manual mode
+                </Button>
+              </div>
+            </div>
+            <pre className="font-mono text-xs text-slate-300 whitespace-pre-wrap break-all leading-relaxed">
+              <span className="text-violet-300">$</span> {livePreview.command}
+            </pre>
+          </section>
         )}
 
         {/* Hidden rather than removed during a conversion, so the page layout doesn't jump. */}

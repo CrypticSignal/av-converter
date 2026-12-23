@@ -1,5 +1,5 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
-import { manualCommandArgs, videoThreadArgs } from './manualCommand';
+import { extractManualTail, manualCommandArgs, videoThreadArgs } from './manualCommand';
 
 const LIMITS = ['-threads', '4', '-filter_threads', '4', '-filter_complex_threads', '4'];
 
@@ -35,5 +35,21 @@ describe('manualCommandArgs', () => {
     const args = manualCommandArgs('in.mp4', '-filter_threads 2 -c:v libx264 out.mp4').ffmpegArgs;
     expect(args.lastIndexOf('-filter_threads')).toBeGreaterThan(args.indexOf('-filter_threads'));
     expect(args[args.lastIndexOf('-filter_threads') + 1]).toBe('2');
+  });
+});
+
+describe('extractManualTail', () => {
+  it('strips auto thread flags and carries pre-input -ss into the manual command tail', () => {
+    expect(extractManualTail(
+      ['-ss', '12.5', '-i', 'my clip.mp4', ...LIMITS, '-t', '5', '-c:v', 'libx264', 'out file.mp4'],
+      'my clip.mp4',
+    )).toBe("-ss 12.5 -t 5 -c:v libx264 'out file.mp4'");
+  });
+
+  it('drops -fflags +genpts and keeps remaining args intact', () => {
+    expect(extractManualTail(
+      ['-fflags', '+genpts', '-i', 'in.mkv', '-map', '0:V?', '-c:V', 'copy', '-c:a', 'flac', 'out.mkv'],
+      'in.mkv',
+    )).toBe("-map '0:V?' -c:V copy -c:a flac out.mkv");
   });
 });
