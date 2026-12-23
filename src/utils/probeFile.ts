@@ -4,8 +4,12 @@ import { loadFFmpeg } from './convertFile';
 // Separate from the conversion's /input, so a probe never touches a conversion's files.
 const PROBE_DIR = '/probe';
 const PROBE_OUTPUT = '/probe.json';
+// Separate from /probe and /input so IDR scanning never collides with file probing or conversion.
+const KEYFRAMES_DIR = '/probe-keyframes';
+const KEYFRAMES_OUTPUT = '/probe-keyframes.csv';
 const WORKERFS = 'WORKERFS' as FFFSType;
 const PROBE_TIMEOUT_MS = 30_000;
+const KEYFRAMES_TIMEOUT_MS = 60_000;
 
 export interface StreamInfo {
   index: number;
@@ -25,6 +29,31 @@ export interface MediaInfo {
   format?: string;
   streams: StreamInfo[];
 }
+
+/** A random-access IDR / sync keyframe in the first video stream (V:0). */
+export interface Keyframe {
+  /** Timestamp in seconds relative to format start_time (matching FFmpeg -ss and HTMLVideoElement.currentTime). */
+  time: number;
+  /** 0-based packet index in V:0 (decode order), used to compute exact -frames:v counts for stream copy. */
+  packetIndex: number;
+}
+
+export interface KeyframeProbeResult {
+  keyframes: Keyframe[];
+  /** Total video packets in V:0. */
+  totalPackets: number;
+  /** True when NAL headers were inspected to filter out non-IDR open-GOP keyframes (H.264 / H.265 / VVC). */
+  strictIdrChecked: boolean;
+  /** Number of container-flagged keyframes excluded because they were non-IDR open-GOP frames. */
+  excludedNonIdrCount: number;
+}
+
+/** NAL unit types that flush the reference buffer (strict IDR) for codecs that distinguish IDR from open-GOP I-frames. */
+const IDR_NAL_TYPES: Record<string, readonly number[]> = {
+  h264: [5],
+  hevc: [19, 20],
+  vvc: [7, 8],
+};
 
 const positive = (value: unknown): number | undefined => {
   const number = Number(value);
@@ -80,6 +109,89 @@ export const parseProbeOutput = (json: string): MediaInfo => {
 };
 
 /**
+ * Parse ffprobe CSV output from:
+ * `-show_packets -show_format -show_streams -show_entries format=start_time:stream=codec_name:packet=pts_time,dts_time,flags -print_format csv`
+ * Returns container-flagged keyframe packets (normalized relative to format start_time), total video packets, and codec name if present.
+ */
+export const parseKeyframesOutput = (csv: string): { keyframes: Keyframe[]; totalPackets: number; codec?: string } => {
+  let formatStartTime = 0;
+  let totalPackets = 0;
+  let codec: string | undefined;
+  const rawKeyframes: { rawTime: number; packetIndex: number }[] = [];
+
+  for (const rawLine of csv.split(/\r?\n/)) {
+    const line = rawLine.trim();
+    if (!line) continue;
+    if (line.startsWith('format,')) {
+      const parsed = Number(line.slice('format,'.length).split(',')[0]);
+      if (Number.isFinite(parsed)) formatStartTime = parsed;
+      continue;
+    }
+    if (line.startsWith('stream,')) {
+      const name = line.slice('stream,'.length).split(',')[0]?.trim();
+      if (name && name !== 'N/A' && !codec) codec = name;
+      continue;
+    }
+    if (!line.startsWith('packet,')) continue;
+    const parts = line.split(',');
+    const packetIndex = totalPackets++;
+    const flags = parts[3] ?? '';
+    if (!flags.includes('K')) continue;
+    const pts = Number(parts[1]);
+    const dts = Number(parts[2]);
+    const rawTime = Number.isFinite(pts) ? pts : Number.isFinite(dts) ? dts : NaN;
+    if (!Number.isFinite(rawTime)) continue;
+    rawKeyframes.push({ rawTime, packetIndex });
+  }
+
+  // Normalize timestamps relative to format start_time (matching FFmpeg's -ss input seeking).
+  const normalized = rawKeyframes
+    .map(({ rawTime, packetIndex }) => ({
+      time: Math.max(0, Math.round((rawTime - formatStartTime) * 1_000_000) / 1_000_000),
+      packetIndex,
+    }))
+    .sort((a, b) => a.time - b.time || a.packetIndex - b.packetIndex);
+
+  const keyframes: Keyframe[] = [];
+  for (const kf of normalized) {
+    if (keyframes.length > 0 && kf.time - keyframes[keyframes.length - 1].time <= 1e-6) continue;
+    keyframes.push(kf);
+  }
+  return { keyframes, totalPackets, ...(codec ? { codec } : {}) };
+};
+
+/**
+ * Parse FFmpeg `-bsf:v trace_headers` log lines for H.264 / H.265 / VVC to determine which
+ * container-flagged keyframe packets actually carry an IDR NAL unit (excluding open-GOP non-IDR I-frames).
+ * Returns one boolean per keyframe packet in stream order.
+ */
+export const parseIdrFlagsFromTrace = (logLines: readonly string[], codec: string): boolean[] => {
+  const idrTypes = IDR_NAL_TYPES[codec.toLowerCase()];
+  if (!idrTypes) return [];
+
+  const flags: boolean[] = [];
+  let inKeyPacket = false;
+  let currentIsIdr = false;
+
+  for (const line of logLines) {
+    if (!line.includes('trace_headers')) continue;
+    if (line.includes('Packet:')) {
+      if (inKeyPacket) flags.push(currentIsIdr);
+      inKeyPacket = line.includes('key frame');
+      currentIsIdr = false;
+      continue;
+    }
+    if (!inKeyPacket || currentIsIdr) continue;
+    const match = line.match(/\bnal_unit_type\b[^=]*=\s*(\d+)/);
+    if (match && idrTypes.includes(Number(match[1]))) {
+      currentIsIdr = true;
+    }
+  }
+  if (inKeyPacket) flags.push(currentIsIdr);
+  return flags;
+};
+
+/**
  * Read a file's duration, container and streams with ffprobe. The file is mounted
  * read-only rather than copied, so even large inputs are cheap to probe.
  */
@@ -110,5 +222,101 @@ export const probeFile = async (ffmpeg: FFmpeg, file: File, isActive: () => bool
     // Best effort: a terminated worker (cancel, unmount) has nothing left to clean.
     await ffmpeg.unmount(PROBE_DIR).catch(() => {});
     await ffmpeg.deleteFile(PROBE_OUTPUT).catch(() => {});
+  }
+};
+
+/**
+ * Scan the first video stream (V:0) for exact random-access cut points without decoding frames.
+ * For H.264 / H.265 / VVC, inspects keyframe NAL headers via `-discard nokey` + `trace_headers`
+ * so only strict IDR frames are returned (filtering out open-GOP non-IDR I-frames).
+ */
+export const probeKeyframes = async (
+  ffmpeg: FFmpeg,
+  file: File,
+  videoCodec: string | undefined,
+  isActive: () => boolean,
+): Promise<KeyframeProbeResult> => {
+  const checkActive = () => { if (!isActive()) throw new Error('Keyframe probe superseded'); };
+  await loadFFmpeg(ffmpeg, isActive);
+  checkActive();
+  await ffmpeg.createDir(KEYFRAMES_DIR).catch(() => {});
+  await ffmpeg.deleteFile(KEYFRAMES_OUTPUT).catch(() => {});
+  const mounted = await ffmpeg.mount(WORKERFS, { blobs: [{ name: file.name, data: file }] }, KEYFRAMES_DIR);
+  if (!mounted) throw new Error('Could not read the file.');
+  try {
+    checkActive();
+    const filePath = `${KEYFRAMES_DIR}/${file.name}`;
+    const exitCode = await ffmpeg.ffprobe([
+      '-v', 'error',
+      '-select_streams', 'V:0',
+      '-show_packets', '-show_format', '-show_streams',
+      '-show_entries', 'format=start_time:stream=codec_name:packet=pts_time,dts_time,flags',
+      '-print_format', 'csv',
+      filePath, '-o', KEYFRAMES_OUTPUT,
+    ], KEYFRAMES_TIMEOUT_MS);
+    checkActive();
+    if (exitCode !== 0) throw new Error(`ffprobe exited with code ${exitCode}`);
+    const output = await ffmpeg.readFile(KEYFRAMES_OUTPUT, 'utf8');
+    checkActive();
+
+    const parsed = parseKeyframesOutput(output as string);
+    const normalizedCodec = (videoCodec ?? parsed.codec)?.toLowerCase();
+    const needsIdrCheck = Boolean(
+      normalizedCodec && Object.hasOwn(IDR_NAL_TYPES, normalizedCodec) && parsed.keyframes.length > 0,
+    );
+
+    if (!needsIdrCheck || !normalizedCodec) {
+      return {
+        keyframes: parsed.keyframes,
+        totalPackets: parsed.totalPackets,
+        strictIdrChecked: false,
+        excludedNonIdrCount: 0,
+      };
+    }
+
+    // Inspect only keyframe packets via trace_headers (no video decoding) to keep strict IDR frames only.
+    const traceLines: string[] = [];
+    const onLog = ({ message }: { message: string }) => {
+      if (message.includes('trace_headers')) traceLines.push(message);
+    };
+    ffmpeg.on('log', onLog);
+    let traceExit = 1;
+    try {
+      traceExit = await ffmpeg.exec([
+        '-v', 'info',
+        '-discard', 'nokey',
+        '-i', filePath,
+        '-map', '0:V:0',
+        '-c:v', 'copy',
+        '-bsf:v', 'trace_headers',
+        '-f', 'null', '-',
+      ], KEYFRAMES_TIMEOUT_MS);
+    } finally {
+      ffmpeg.off('log', onLog);
+    }
+    checkActive();
+
+    if (traceExit === 0) {
+      const idrFlags = parseIdrFlagsFromTrace(traceLines, normalizedCodec);
+      if (idrFlags.length === parsed.keyframes.length) {
+        const strictKeyframes = parsed.keyframes.filter((_, index) => idrFlags[index]);
+        return {
+          keyframes: strictKeyframes,
+          totalPackets: parsed.totalPackets,
+          strictIdrChecked: true,
+          excludedNonIdrCount: parsed.keyframes.length - strictKeyframes.length,
+        };
+      }
+    }
+
+    return {
+      keyframes: parsed.keyframes,
+      totalPackets: parsed.totalPackets,
+      strictIdrChecked: false,
+      excludedNonIdrCount: 0,
+    };
+  } finally {
+    await ffmpeg.unmount(KEYFRAMES_DIR).catch(() => {});
+    await ffmpeg.deleteFile(KEYFRAMES_OUTPUT).catch(() => {});
   }
 };

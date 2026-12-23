@@ -295,6 +295,37 @@ describe('video encoders', () => {
     ]);
   });
 
+  it('uses microsecond precision and -frames:v for exact IDR stream-copy trims, and omits -t when cutting to EOF', () => {
+    const copySettings = { ...DEFAULT_SETTINGS, outputType: 'video' as const, videoEncoder: 'copy', videoContainer: 'mp4', videoAudio: 'copy' as const };
+    // Exact IDR-to-IDR cut preserves microsecond timestamps and adds -frames:v to prevent B-frame DTS overshoot.
+    expect(createVideoArgs('in.mp4', copySettings, 'clip', 0, [], {
+      start: 1.25125, end: 3.75375, exact: true, frameCount: 60,
+    }).ffmpegArgs).toEqual([
+      '-ss', '1.25125', '-i', 'in.mp4', '-t', '2.5025',
+      '-map', '0:V:0', '-map', '0:a:0?', '-c:v', 'copy', '-frames:v', '60', '-c:a', 'copy', 'clip.mp4',
+    ]);
+    // IDR-to-EOF omits -t and -frames:v so the final frames are never clipped.
+    expect(createVideoArgs('in.mp4', copySettings, 'clip', 0, [], {
+      start: 2.5025, end: 6.006, exact: true, toEnd: true,
+    }).ffmpegArgs).toEqual([
+      '-ss', '2.5025', '-i', 'in.mp4',
+      '-map', '0:V:0', '-map', '0:a:0?', '-c:v', 'copy', '-c:a', 'copy', 'clip.mp4',
+    ]);
+    // Re-encoding with IDR trim keeps microsecond -ss/-t but omits -frames:v so FPS changes still work.
+    const reencodeArgs = createVideoArgs(
+      'in.mp4',
+      { ...copySettings, videoEncoder: 'ffv1', videoContainer: 'mkv', videoAudio: 'none', videoFps: '15' },
+      'clip',
+      0,
+      [],
+      { start: 1.25125, end: 3.75375, exact: true, frameCount: 60 },
+    ).ffmpegArgs;
+    expect(reencodeArgs).toEqual([
+      '-ss', '1.25125', '-i', 'in.mp4', '-t', '2.5025',
+      '-map', '0:V:0', '-c:v', 'ffv1', '-vf', 'fps=15', 'clip.mkv',
+    ]);
+  });
+
   it('calculates video bitrate from target file size (MB), clip duration, and audio bitrate', () => {
     const args = createVideoArgs(
       'in.mp4',

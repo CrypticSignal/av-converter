@@ -18,9 +18,138 @@ import {
   type CropRect,
   type Trim,
 } from '../utils/createFFmpegArgs';
+import type { Keyframe, KeyframeProbeResult } from '../utils/probeFile';
 
-/** The shortest part that can be chosen, in seconds. */
+/** The shortest part that can be chosen in free-form mode, in seconds. */
 const MIN_LENGTH = 0.1;
+/** Don't render thousands of DOM tick marks for all-intra videos (e.g. ProRes, MJPEG). */
+const MAX_VISIBLE_MARKS = 150;
+
+export type IdrProbeState =
+  | { status: 'loading' }
+  | { status: 'failed' }
+  | { status: 'ready'; result: KeyframeProbeResult };
+
+/** A valid lossless cut boundary: either an exact IDR frame or the end of the file (EOF). */
+export interface CutPoint {
+  time: number;
+  /** 0-based video packet index for IDR frames; undefined for the synthetic end-of-file point. */
+  packetIndex?: number;
+  /** True when this point is the end of the file (so -t is omitted and no final frames are clipped). */
+  isEnd?: true;
+}
+
+/**
+ * Build the ordered list of valid lossless cut boundaries from probed IDR frames and video duration.
+ * Start can be any IDR frame before End; End can be any IDR frame after Start, or the end of the video.
+ */
+export const buildCutPoints = (keyframes: readonly Keyframe[], duration: number): CutPoint[] => {
+  if (!Number.isFinite(duration) || duration <= 0 || keyframes.length === 0) return [];
+  const points: CutPoint[] = [];
+  for (const kf of keyframes) {
+    if (kf.time < -0.001 || kf.time > duration + 0.001) continue;
+    const clamped = Math.max(0, Math.min(duration, kf.time));
+    if (points.length > 0 && clamped - points[points.length - 1].time <= 1e-6) continue;
+    points.push({ time: clamped, packetIndex: kf.packetIndex });
+  }
+  if (points.length === 0) return [];
+  const last = points[points.length - 1];
+  if (duration - last.time > 0.001) {
+    points.push({ time: duration, isEnd: true });
+  } else {
+    last.isEnd = true;
+  }
+  return points;
+};
+
+/** Index in [minIndex, maxIndex] whose timestamp is closest to `target` (ties prefer earlier index). */
+export const nearestCutPointIndex = (
+  points: readonly CutPoint[],
+  target: number,
+  minIndex = 0,
+  maxIndex = points.length - 1,
+): number => {
+  let best = minIndex;
+  let bestDist = Math.abs(points[minIndex].time - target);
+  for (let i = minIndex + 1; i <= maxIndex; i++) {
+    const dist = Math.abs(points[i].time - target);
+    if (dist < bestDist - 1e-9) {
+      best = i;
+      bestDist = dist;
+    }
+  }
+  return best;
+};
+
+/** Build a `Trim` (or `null` for the whole file) from valid `startIndex < endIndex` cut points. */
+export const trimFromCutPoints = (
+  points: readonly CutPoint[],
+  startIndex: number,
+  endIndex: number,
+): Trim | null => {
+  const startPoint = points[startIndex];
+  const endPoint = points[endIndex];
+  if (!startPoint || !endPoint || startIndex >= endIndex) return null;
+  if (startIndex === 0 && endIndex === points.length - 1 && startPoint.time <= 0.001) return null;
+  const frameCount = !endPoint.isEnd
+    && startPoint.packetIndex !== undefined
+    && endPoint.packetIndex !== undefined
+    && endPoint.packetIndex > startPoint.packetIndex
+    ? endPoint.packetIndex - startPoint.packetIndex
+    : undefined;
+  return {
+    start: startPoint.time,
+    end: endPoint.time,
+    exact: true,
+    ...(frameCount !== undefined ? { frameCount } : {}),
+    ...(endPoint.isEnd ? { toEnd: true } : {}),
+  };
+};
+
+/** Snap `(newStart, newEnd)` to valid IDR cut points while preserving `start < end`. */
+export const snapTrimToCutPoints = (
+  points: readonly CutPoint[],
+  newStart: number,
+  newEnd: number,
+  moved?: 'start' | 'end',
+): Trim | null => {
+  if (points.length < 2) return null;
+  const maxStart = points.length - 2;
+  const maxEnd = points.length - 1;
+  let startIndex: number;
+  let endIndex: number;
+  if (moved === 'start') {
+    endIndex = nearestCutPointIndex(points, newEnd, 1, maxEnd);
+    startIndex = nearestCutPointIndex(points, newStart, 0, endIndex - 1);
+  } else if (moved === 'end') {
+    startIndex = nearestCutPointIndex(points, newStart, 0, maxStart);
+    endIndex = nearestCutPointIndex(points, newEnd, startIndex + 1, maxEnd);
+  } else {
+    startIndex = nearestCutPointIndex(points, newStart, 0, maxStart);
+    endIndex = nearestCutPointIndex(points, newEnd, startIndex + 1, maxEnd);
+  }
+  return trimFromCutPoints(points, startIndex, endIndex);
+};
+
+/** Step the Start or End boundary by one IDR cut point (-1 or +1). Returns null if already at the limit. */
+export const stepCutPoint = (
+  points: readonly CutPoint[],
+  currentStart: number,
+  currentEnd: number,
+  side: 'start' | 'end',
+  delta: -1 | 1,
+): { trim: Trim | null; targetTime: number } | null => {
+  if (points.length < 2) return null;
+  const startIndex = nearestCutPointIndex(points, currentStart, 0, points.length - 2);
+  const endIndex = nearestCutPointIndex(points, currentEnd, startIndex + 1, points.length - 1);
+  const nextStart = side === 'start' ? startIndex + delta : startIndex;
+  const nextEnd = side === 'end' ? endIndex + delta : endIndex;
+  if (nextStart < 0 || nextEnd >= points.length || nextStart >= nextEnd) return null;
+  return {
+    trim: trimFromCutPoints(points, nextStart, nextEnd),
+    targetTime: points[side === 'start' ? nextStart : nextEnd].time,
+  };
+};
 
 const ASPECT_PRESETS: readonly { id: string; label: string; ratio: number | null }[] = [
   { id: 'free', label: 'Free', ratio: null },
@@ -69,6 +198,11 @@ interface VideoTrimmerProps {
   /** The chosen part, or null for the whole file. */
   trim: Trim | null;
   onChange: (trim: Trim | null) => void;
+  /** Whether to offer the "Use IDR frames" lossless-cutting option (video outputs). */
+  allowIdrMode?: boolean;
+  useIdrFrames?: boolean;
+  onUseIdrFramesChange?: (enabled: boolean) => void;
+  idrState?: IdrProbeState | null;
   /** True when capturing a single frame from a video instead of trimming a range. */
   frameCaptureMode?: boolean;
   frameTime?: number;
@@ -91,6 +225,10 @@ const VideoTrimmer = ({
   fps,
   trim,
   onChange,
+  allowIdrMode = false,
+  useIdrFrames = false,
+  onUseIdrFramesChange,
+  idrState = null,
   frameCaptureMode = false,
   frameTime = 0,
   onFrameTimeChange,
@@ -145,6 +283,21 @@ const VideoTrimmer = ({
   const showCropMode = allowTransform && isVisual && !previewFailed && cropMode;
   const showRotateMode = allowTransform && isVisual && !previewFailed && rotateMode;
 
+  const cutPoints = useMemo(
+    () => (useIdrFrames && idrState?.status === 'ready' && duration
+      ? buildCutPoints(idrState.result.keyframes, duration)
+      : []),
+    [useIdrFrames, idrState, duration],
+  );
+  const idrLoading = useIdrFrames && idrState?.status === 'loading';
+  const idrActive = useIdrFrames && cutPoints.length >= 2;
+  const idrMarks = useMemo(
+    () => (idrActive && cutPoints.length <= MAX_VISIBLE_MARKS ? cutPoints.map(point => point.time) : undefined),
+    [idrActive, cutPoints],
+  );
+  const currentStartIndex = idrActive ? nearestCutPointIndex(cutPoints, start, 0, cutPoints.length - 2) : 0;
+  const currentEndIndex = idrActive ? nearestCutPointIndex(cutPoints, end, currentStartIndex + 1, cutPoints.length - 1) : 0;
+
   const rotatedDims = rotatedDimensions(naturalWidth, naturalHeight, rotate);
   const activeAspectRatio = ASPECT_PRESETS.find(preset => preset.id === cropAspect)?.ratio ?? null;
   const activeCropFilter = resolveCropFilter(crop, naturalWidth, naturalHeight, rotate);
@@ -186,12 +339,20 @@ const VideoTrimmer = ({
     }
   }, [mediaKind]);
 
-  /** Save a new part; the whole file counts as no trim. */
-  const set = (newStart: number, newEnd: number) => {
-    if (!duration) return;
+  /** Save a new part; the whole file counts as no trim. Returns the resolved timestamp of the moved side. */
+  const set = (newStart: number, newEnd: number, moved?: 'start' | 'end'): number | null => {
+    if (!duration || idrLoading) return null;
+    if (idrActive) {
+      const snapped = snapTrimToCutPoints(cutPoints, newStart, newEnd, moved);
+      onChange(snapped);
+      const effectiveStart = snapped?.start ?? 0;
+      const effectiveEnd = snapped?.end ?? duration;
+      return moved === 'end' ? effectiveEnd : effectiveStart;
+    }
     newStart = Math.max(0, Math.min(newStart, duration - MIN_LENGTH));
     newEnd = Math.min(duration, Math.max(newEnd, newStart + MIN_LENGTH));
     onChange(newStart <= 0 && newEnd >= duration ? null : { start: newStart, end: newEnd });
+    return moved === 'end' ? newEnd : newStart;
   };
 
   /** Show a point in the preview. */
@@ -200,6 +361,16 @@ const VideoTrimmer = ({
     if (!element || previewFailed) return;
     element.pause();
     element.currentTime = time;
+  };
+
+  const stepIdr = (side: 'start' | 'end', delta: -1 | 1) => {
+    if (!idrActive) return;
+    const stepped = stepCutPoint(cutPoints, start, end, side, delta);
+    if (!stepped) return;
+    setEditingStart(null);
+    setEditingEnd(null);
+    onChange(stepped.trim);
+    seek(stepped.targetTime);
   };
 
   const formatEndpoint = (value: number) =>
@@ -217,13 +388,8 @@ const VideoTrimmer = ({
       parsed = parseTime(raw);
     }
     if (parsed === null) return;
-    if (side === 'start') {
-      set(parsed, end);
-      seek(Math.max(0, Math.min(parsed, duration - MIN_LENGTH)));
-    } else {
-      set(start, parsed);
-      seek(Math.min(duration, Math.max(parsed, start + MIN_LENGTH)));
-    }
+    const target = side === 'start' ? set(parsed, end, 'start') : set(start, parsed, 'end');
+    if (target !== null) seek(target);
   };
 
   const toggleCrop = () => {
@@ -545,44 +711,103 @@ const VideoTrimmer = ({
             max={duration}
             step={stepSize}
             largeStep={effectiveUnit === 'frame' && fps ? 10 / fps : duration / 10}
+            marks={idrMarks}
             formatValue={value => effectiveUnit === 'frame' && fps ? `f ${Math.round(value * fps)}` : formatTime(value)}
             onChange={([newStart, newEnd], activeThumb) => {
               setEditingStart(null);
               setEditingEnd(null);
-              set(newStart, newEnd);
-              seek(activeThumb === 0 ? newStart : newEnd);
+              const target = set(newStart, newEnd, activeThumb === 0 ? 'start' : 'end');
+              if (target !== null) seek(target);
             }}
           />
         </div>
 
         <div className="mt-3 flex flex-wrap items-center justify-between gap-3 text-sm text-slate-300">
           <div className="flex flex-wrap items-center gap-2">
-            <label className="inline-flex items-center gap-1.5 text-xs text-slate-400">
-              <span>{effectiveUnit === 'frame' ? 'Start frame' : 'Start'}</span>
-              <input
-                type="text"
-                aria-label={effectiveUnit === 'frame' ? 'Start frame' : 'Start time'}
-                value={editingStart ?? formatEndpoint(start)}
-                onFocus={() => setEditingStart(formatEndpoint(start))}
-                onChange={e => setEditingStart(e.target.value)}
-                onBlur={e => commitInput('start', e.target.value)}
-                onKeyDown={e => { if (e.key === 'Enter') e.currentTarget.blur(); }}
-                className="w-24 rounded-lg border border-white/12 bg-white/[0.04] px-2 py-1 text-center font-mono text-xs text-slate-100 tabular-nums outline-none focus:border-violet-400"
-              />
-            </label>
-            <label className="inline-flex items-center gap-1.5 text-xs text-slate-400">
-              <span>{effectiveUnit === 'frame' ? 'End frame' : 'End'}</span>
-              <input
-                type="text"
-                aria-label={effectiveUnit === 'frame' ? 'End frame' : 'End time'}
-                value={editingEnd ?? formatEndpoint(end)}
-                onFocus={() => setEditingEnd(formatEndpoint(end))}
-                onChange={e => setEditingEnd(e.target.value)}
-                onBlur={e => commitInput('end', e.target.value)}
-                onKeyDown={e => { if (e.key === 'Enter') e.currentTarget.blur(); }}
-                className="w-24 rounded-lg border border-white/12 bg-white/[0.04] px-2 py-1 text-center font-mono text-xs text-slate-100 tabular-nums outline-none focus:border-violet-400"
-              />
-            </label>
+            <div className="inline-flex items-center gap-1 text-xs text-slate-400">
+              <label className="inline-flex items-center gap-1.5">
+                <span>{effectiveUnit === 'frame' ? 'Start frame' : 'Start'}</span>
+                <input
+                  type="text"
+                  aria-label={effectiveUnit === 'frame' ? 'Start frame' : 'Start time'}
+                  value={editingStart ?? formatEndpoint(start)}
+                  onFocus={() => setEditingStart(formatEndpoint(start))}
+                  onChange={e => setEditingStart(e.target.value)}
+                  onBlur={e => commitInput('start', e.target.value)}
+                  onKeyDown={e => {
+                    if (e.key === 'Enter') e.currentTarget.blur();
+                    else if (idrActive && e.key === 'ArrowUp') { e.preventDefault(); stepIdr('start', 1); }
+                    else if (idrActive && e.key === 'ArrowDown') { e.preventDefault(); stepIdr('start', -1); }
+                  }}
+                  className="w-24 rounded-lg border border-white/12 bg-white/[0.04] px-2 py-1 text-center font-mono text-xs text-slate-100 tabular-nums outline-none focus:border-violet-400"
+                />
+              </label>
+              {idrActive && (
+                <span className="inline-flex items-center gap-0.5">
+                  <button
+                    type="button"
+                    aria-label="Previous start IDR frame"
+                    disabled={currentStartIndex <= 0}
+                    onClick={() => stepIdr('start', -1)}
+                    className="rounded-md border border-white/12 bg-white/[0.04] px-1.5 py-0.5 font-mono text-xs text-slate-200 transition hover:bg-white/10 disabled:cursor-not-allowed disabled:opacity-40"
+                  >
+                    ‹
+                  </button>
+                  <button
+                    type="button"
+                    aria-label="Next start IDR frame"
+                    disabled={currentStartIndex >= currentEndIndex - 1}
+                    onClick={() => stepIdr('start', 1)}
+                    className="rounded-md border border-white/12 bg-white/[0.04] px-1.5 py-0.5 font-mono text-xs text-slate-200 transition hover:bg-white/10 disabled:cursor-not-allowed disabled:opacity-40"
+                  >
+                    ›
+                  </button>
+                </span>
+              )}
+            </div>
+
+            <div className="inline-flex items-center gap-1 text-xs text-slate-400">
+              <label className="inline-flex items-center gap-1.5">
+                <span>{effectiveUnit === 'frame' ? 'End frame' : 'End'}</span>
+                <input
+                  type="text"
+                  aria-label={effectiveUnit === 'frame' ? 'End frame' : 'End time'}
+                  value={editingEnd ?? formatEndpoint(end)}
+                  onFocus={() => setEditingEnd(formatEndpoint(end))}
+                  onChange={e => setEditingEnd(e.target.value)}
+                  onBlur={e => commitInput('end', e.target.value)}
+                  onKeyDown={e => {
+                    if (e.key === 'Enter') e.currentTarget.blur();
+                    else if (idrActive && e.key === 'ArrowUp') { e.preventDefault(); stepIdr('end', 1); }
+                    else if (idrActive && e.key === 'ArrowDown') { e.preventDefault(); stepIdr('end', -1); }
+                  }}
+                  className="w-24 rounded-lg border border-white/12 bg-white/[0.04] px-2 py-1 text-center font-mono text-xs text-slate-100 tabular-nums outline-none focus:border-violet-400"
+                />
+              </label>
+              {idrActive && (
+                <span className="inline-flex items-center gap-0.5">
+                  <button
+                    type="button"
+                    aria-label="Previous end IDR frame"
+                    disabled={currentEndIndex <= currentStartIndex + 1}
+                    onClick={() => stepIdr('end', -1)}
+                    className="rounded-md border border-white/12 bg-white/[0.04] px-1.5 py-0.5 font-mono text-xs text-slate-200 transition hover:bg-white/10 disabled:cursor-not-allowed disabled:opacity-40"
+                  >
+                    ‹
+                  </button>
+                  <button
+                    type="button"
+                    aria-label="Next end IDR frame"
+                    disabled={currentEndIndex >= cutPoints.length - 1}
+                    onClick={() => stepIdr('end', 1)}
+                    className="rounded-md border border-white/12 bg-white/[0.04] px-1.5 py-0.5 font-mono text-xs text-slate-200 transition hover:bg-white/10 disabled:cursor-not-allowed disabled:opacity-40"
+                  >
+                    ›
+                  </button>
+                </span>
+              )}
+            </div>
+
             <span className="text-xs text-slate-400">
               Length <strong className="font-mono text-slate-200">{formatTime(end - start)}</strong>
             </span>
@@ -600,12 +825,89 @@ const VideoTrimmer = ({
               />
             )}
             {!previewFailed && <>
-              <Button variant="text" onClick={() => set(mediaRef.current?.currentTime ?? 0, end)}>Set start here</Button>
-              <Button variant="text" onClick={() => set(start, mediaRef.current?.currentTime ?? end)}>Set end here</Button>
+              <Button
+                variant="text"
+                disabled={idrLoading}
+                onClick={() => {
+                  const target = set(mediaRef.current?.currentTime ?? 0, end, 'start');
+                  if (idrActive && target !== null) seek(target);
+                }}
+              >
+                Set start here
+              </Button>
+              <Button
+                variant="text"
+                disabled={idrLoading}
+                onClick={() => {
+                  const target = set(start, mediaRef.current?.currentTime ?? end, 'end');
+                  if (idrActive && target !== null) seek(target);
+                }}
+              >
+                Set end here
+              </Button>
             </>}
             <Button variant="text" disabled={!trim} onClick={() => onChange(null)}>Reset</Button>
           </div>
         </div>
+
+        {/* Strict IDR-frame trimming toggle for video outputs */}
+        {allowIdrMode && mediaKind === 'video' && (
+          <div className="mt-3 border-t border-white/[0.06] pt-3">
+            <div className="flex flex-wrap items-center justify-between gap-2">
+              <label className="inline-flex cursor-pointer items-center gap-2.5 text-sm text-slate-300 hover:text-white">
+                <input
+                  type="checkbox"
+                  className="checkbox"
+                  checked={useIdrFrames}
+                  onChange={event => onUseIdrFramesChange?.(event.target.checked)}
+                />
+                Use IDR frames
+              </label>
+
+              {useIdrFrames && idrState?.status === 'loading' && (
+                <span className="inline-flex items-center gap-2 text-xs text-slate-400">
+                  <span className="h-3 w-3 rounded-full border-2 border-violet-400 border-t-transparent animate-spin" aria-hidden="true" />
+                  Finding IDR frames…
+                </span>
+              )}
+
+              {useIdrFrames && idrState?.status === 'ready' && idrState.result.keyframes.length > 0 && (
+                <span className="text-xs text-slate-400 tabular-nums">
+                  {idrState.result.keyframes.length} {idrState.result.keyframes.length === 1 ? 'IDR frame' : 'IDR frames'}
+                  {idrState.result.excludedNonIdrCount > 0 && (
+                    <> · {idrState.result.excludedNonIdrCount} non-IDR skipped</>
+                  )}
+                </span>
+              )}
+            </div>
+
+            {useIdrFrames && idrState?.status === 'failed' && (
+              <p className="mt-2 text-xs text-amber-300">
+                Couldn&apos;t read IDR frames for this file. Uncheck &ldquo;Use IDR frames&rdquo; to trim freely.
+              </p>
+            )}
+
+            {useIdrFrames && idrState?.status === 'ready' && idrState.result.keyframes.length === 0 && (
+              <p className="mt-2 text-xs text-amber-300">
+                No IDR frames were found in this video.
+              </p>
+            )}
+
+            {useIdrFrames && idrState?.status === 'ready' && idrState.result.keyframes.length === 1 && (
+              <p className="mt-2 text-xs text-amber-300">
+                {idrState.result.excludedNonIdrCount > 0
+                  ? `Only 1 IDR frame was found (at the start); ${idrState.result.excludedNonIdrCount} non-IDR open-GOP keyframes were skipped, so this video can't be trimmed losslessly.`
+                  : 'Only 1 IDR frame was found (at the start), so this video can\'t be trimmed without re-encoding.'}
+              </p>
+            )}
+
+            {useIdrFrames && idrState?.status === 'ready' && idrState.result.keyframes.length >= 2 && (
+              <p className="mt-2 text-xs leading-relaxed text-slate-400">
+                Start and end snap to exact IDR frames (or the end of the video) for frame-exact trimming without re-encoding.
+              </p>
+            )}
+          </div>
+        )}
       </> : (
         <SettingNote>
           {previewFailed && probeFailed

@@ -26,7 +26,7 @@ import { formatCommand } from '../utils/parseArgs';
 import { extractManualTail, manualCommandArgs, videoThreadArgs } from '../utils/manualCommand';
 import { estimateOutputBytes } from '../utils/estimateOutputSize';
 import { loadSettings, saveSettings } from '../utils/savedSettings';
-import { probeFile, type StreamInfo } from '../utils/probeFile';
+import { probeFile, probeKeyframes, type StreamInfo } from '../utils/probeFile';
 import { isImageFile, isVideoFile } from '../utils/isVideoFile';
 import { decodeHeifToPng, isHeifFile } from '../utils/heif';
 import { discardOutput, freeOutputSpace, removeAbandonedOutputs } from '../utils/outputStorage';
@@ -42,7 +42,7 @@ import Button from '../components/Button';
 import ChoiceGroup from '../components/ChoiceGroup';
 import DownmixControl from '../components/DownmixControl';
 import FileInput from '../components/FileInput';
-import VideoTrimmer from '../components/VideoTrimmer';
+import VideoTrimmer, { buildCutPoints, snapTrimToCutPoints, type IdrProbeState } from '../components/VideoTrimmer';
 import SelectField from '../components/SelectField';
 import TextField from '../components/TextField';
 import YesNoRadio from '../components/YesNoRadio';
@@ -115,6 +115,10 @@ const Homepage = (): React.JSX.Element => {
   const [chosenTrack, setChosenTrack] = useState<AudioTrack | null>(null);
   // The part of the file to convert, or null for all of it. Like the track, only for this file.
   const [trim, setTrim] = useState<Trim | null>(null);
+  // Whether video trimming is restricted to exact IDR frames for lossless cutting.
+  const [useIdrFrames, setUseIdrFrames] = useState(false);
+  // Cached strict-IDR probe result for the selected video file (loaded lazily when Use IDR frames is checked).
+  const [idrState, setIdrState] = useState<IdrProbeState | null>(null);
   // Visual edits for re-encoded video and image outputs, per file.
   const [crop, setCrop] = useState<CropRect | null>(null);
   const [rotate, setRotate] = useState(0);
@@ -140,6 +144,9 @@ const Homepage = (): React.JSX.Element => {
   // Identifies the latest probe, so a slow probe of a previous file can't overwrite the
   // current file's information. (useRef holds a value without re-rendering when it changes.)
   const probeToken = useRef<object | null>(null);
+  const idrToken = useRef<object | null>(null);
+  const useIdrFramesRef = useRef(false);
+  const probedDurationRef = useRef<number | undefined>(undefined);
 
   // The last converted file (whether kept on disk in OPFS or held in memory), shown in
   // <OutputPreview> for playback, re-download, or chaining as the next input.
@@ -267,6 +274,13 @@ const Homepage = (): React.JSX.Element => {
   const frameCaptureMode = isImage && !isImageInput && hasVideoStream;
   // Offer interactive crop & rotate for images and re-encoded video outputs (not stream copy).
   const allowTransform = (isImage || (isVideo && videoEncoderOf(settings) !== 'copy')) && (isImageInput || hasVideoStream);
+  // Offer strict IDR-frame trimming whenever trimming a video stream for video or keep-video output.
+  const allowIdrMode = !frameCaptureMode && !isImageInput && hasVideoStream && (isVideo || keepsVideo);
+  const idrModeActive = allowIdrMode && useIdrFrames;
+  // Strip IDR-only flags when IDR mode isn't active (e.g. switched to audio-only output).
+  const effectiveTrim: Trim | undefined = offersTrim && trim
+    ? (idrModeActive ? trim : { start: trim.start, end: trim.end })
+    : undefined;
   // Preview player kind for the selected input.
   const trimMediaKind: 'video' | 'audio' | 'image' = isImageInput
     ? 'image'
@@ -300,7 +314,6 @@ const Homepage = (): React.JSX.Element => {
   const livePreview = (() => {
     if (!file || manualMode || !outputName.trim()) return null;
     try {
-      const activeTrim = offersTrim ? trim ?? undefined : undefined;
       const result = isImage
         ? createImageArgs(file.name, settings, outputName.trim(), {
             isVideoInput: !isImageInput,
@@ -317,7 +330,7 @@ const Homepage = (): React.JSX.Element => {
               outputName.trim(),
               audioTrack,
               videoThreadArgs(),
-              activeTrim,
+              effectiveTrim,
               {
                 crop: allowTransform ? crop : null,
                 rotate: allowTransform ? rotate : 0,
@@ -327,7 +340,7 @@ const Homepage = (): React.JSX.Element => {
                 duration: probedInfo?.duration,
               },
             )
-          : createFFmpegArgs(file.name, codec, effectiveSettings, outputName.trim(), audioTrack, activeTrim);
+          : createFFmpegArgs(file.name, codec, effectiveSettings, outputName.trim(), audioTrack, effectiveTrim);
       return {
         args: result.ffmpegArgs,
         outputFilename: result.outputFilename,
@@ -378,13 +391,62 @@ const Homepage = (): React.JSX.Element => {
   // Event handlers.
   // ---------------------------------------------------------------------------
 
+  /** Toggle strict IDR-frame trimming; enabling switches Video encoder to Copy video (still changeable). */
+  const onUseIdrFramesChange = (enabled: boolean) => {
+    useIdrFramesRef.current = enabled;
+    setUseIdrFrames(enabled);
+    if (!enabled) {
+      setTrim(current => (current ? { start: current.start, end: current.end } : null));
+      return;
+    }
+    if (isVideo) update('videoEncoder', 'copy');
+    if (!file) return;
+    if (idrState?.status === 'ready') {
+      const snapDuration = probedDurationRef.current;
+      if (snapDuration) {
+        const points = buildCutPoints(idrState.result.keyframes, snapDuration);
+        if (points.length >= 2) {
+          setTrim(current => (current ? snapTrimToCutPoints(points, current.start, current.end) : null));
+        }
+      }
+      return;
+    }
+    if (idrState?.status === 'loading') return;
+
+    const instance = ffmpegRef.current ?? new FFmpeg();
+    ffmpegRef.current = instance;
+    const token = {};
+    idrToken.current = token;
+    const active = () => idrToken.current === token && ffmpegRef.current === instance;
+    setIdrState({ status: 'loading' });
+    probeKeyframes(instance, file, videoStream?.codec, active).then(
+      result => {
+        if (!active()) return;
+        setIdrState({ status: 'ready', result });
+        if (!useIdrFramesRef.current) return;
+        setTrim(current => {
+          if (!current) return null;
+          const snapDuration = probedDurationRef.current ?? Math.max(current.end, result.keyframes.at(-1)?.time ?? 0);
+          const points = buildCutPoints(result.keyframes, snapDuration);
+          return points.length >= 2 ? snapTrimToCutPoints(points, current.start, current.end) : null;
+        });
+      },
+      () => { if (active()) setIdrState({ status: 'failed' }); },
+    );
+  };
+
   /** Select a browser-readable `currentFile` as the active input and start probing it. */
   const activateFile = (currentFile: File | undefined) => {
     // Forget the previous file's information, track choice, and visual edits.
     probeToken.current = null;
+    idrToken.current = null;
+    useIdrFramesRef.current = false;
+    probedDurationRef.current = undefined;
     setMediaInfo(null);
     setChosenTrack(null);
     setTrim(null);
+    setUseIdrFrames(false);
+    setIdrState(null);
     setCrop(null);
     setRotate(0);
     setFrameTime(0);
@@ -408,7 +470,11 @@ const Homepage = (): React.JSX.Element => {
     const probeActive = () => probeToken.current === token && ffmpegRef.current === instance;
     setMediaInfo({ status: 'loading' });
     probeFile(instance, currentFile, probeActive).then(
-      info => { if (probeActive()) setMediaInfo({ status: 'ready', info }); },
+      info => {
+        if (!probeActive()) return;
+        probedDurationRef.current = info.duration;
+        setMediaInfo({ status: 'ready', info });
+      },
       () => { if (probeActive()) setMediaInfo({ status: 'failed' }); },
     );
   };
@@ -498,6 +564,10 @@ const Homepage = (): React.JSX.Element => {
       setAlert({ severity: 'error', message: 'Please enter an output filename.' });
       return;
     }
+    if (!manualMode && idrModeActive && idrState?.status === 'loading') {
+      setAlert({ severity: 'info', message: 'Wait for IDR frames to finish loading before converting.' });
+      return;
+    }
 
     setAlert(null);
     setFfmpegCommand('');
@@ -508,7 +578,6 @@ const Homepage = (): React.JSX.Element => {
     let ffmpegArgs: string[];
     let outputFilename: string;
     try {
-      const activeTrim = offersTrim ? trim ?? undefined : undefined;
       ({ ffmpegArgs, outputFilename } = manualMode
         ? manualCommandArgs(file.name, manualCommandInput)
         : isImage
@@ -527,7 +596,7 @@ const Homepage = (): React.JSX.Element => {
                 outputName.trim(),
                 audioTrack,
                 videoThreadArgs(),
-                activeTrim,
+                effectiveTrim,
                 {
                   crop: allowTransform ? crop : null,
                   rotate: allowTransform ? rotate : 0,
@@ -537,7 +606,7 @@ const Homepage = (): React.JSX.Element => {
                   duration: probedInfo?.duration,
                 },
               )
-            : createFFmpegArgs(file.name, codec, effectiveSettings, outputName.trim(), audioTrack, activeTrim));
+            : createFFmpegArgs(file.name, codec, effectiveSettings, outputName.trim(), audioTrack, effectiveTrim));
     } catch (error) {
       setAlert({ severity: 'error', message: (error as Error).message });
       return;
@@ -705,6 +774,10 @@ const Homepage = (): React.JSX.Element => {
                     mediaKind={trimMediaKind}
                     trim={trim}
                     onChange={setTrim}
+                    allowIdrMode={allowIdrMode}
+                    useIdrFrames={useIdrFrames}
+                    onUseIdrFramesChange={onUseIdrFramesChange}
+                    idrState={idrState}
                     frameCaptureMode={frameCaptureMode}
                     frameTime={frameTime}
                     onFrameTimeChange={setFrameTime}

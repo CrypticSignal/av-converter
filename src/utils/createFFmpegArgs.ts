@@ -67,6 +67,12 @@ const checkAudioTrack = (audioTrack: AudioTrack, allowsAll: boolean) => {
 export interface Trim {
   start: number;
   end: number;
+  /** Format -ss and -t to microseconds so stream-copy input seeks land on the exact IDR frame. */
+  exact?: boolean;
+  /** Exact video packet count between start and end IDR frames (prevents B-frame DTS overshoot on stream copy). */
+  frameCount?: number;
+  /** True when trimming to the end of the file (EOF), so -t is omitted and no final frames are clipped. */
+  toEnd?: boolean;
 }
 
 /** Normalized crop rectangle (0..1 relative to the rotated video frame). */
@@ -91,8 +97,11 @@ export interface VideoEditOptions {
   duration?: number;
 }
 
-/** Seconds as FFmpeg takes them, to the millisecond (e.g. 12.345). */
-const seconds = (value: number) => String(Math.round(value * 1000) / 1000);
+/** Seconds as FFmpeg takes them: to the millisecond normally, or microsecond for exact IDR cuts. */
+const seconds = (value: number, exact = false) => {
+  const scale = exact ? 1_000_000 : 1000;
+  return String(Math.round(value * scale) / scale);
+};
 
 const evenFloor = (value: number) => Math.max(2, Math.floor(value / 2) * 2);
 
@@ -292,6 +301,9 @@ export const createVideoArgs = (
 
   const filters = isCopy ? [] : frameFilters(settings, edits);
   args.push('-c:v', encoderName, ...withFilters(encoderArgs, filters));
+  if (isCopy && trim?.frameCount && trim.frameCount > 0) {
+    args.push('-frames:v', String(trim.frameCount));
+  }
 
   if (videoHasAudio(settings)) {
     if (settings.videoAudio === 'copy' && !container.noAudioCopy) {
@@ -304,10 +316,10 @@ export const createVideoArgs = (
     }
   }
 
-  // -ss before -i seeks the input (quickly, and still frame-accurate when re-encoding);
-  // -t then sets the output's length.
-  const seek = trim && trim.start > 0 ? ['-ss', seconds(trim.start)] : [];
-  const length = trim ? ['-t', seconds(trim.end - trim.start)] : [];
+  // -ss before -i seeks the input (quickly, and still frame-accurate when re-encoding or on an IDR frame);
+  // -t then sets the output's length (omitted when cutting cleanly to the end of the file).
+  const seek = trim && trim.start > 0 ? ['-ss', seconds(trim.start, trim.exact)] : [];
+  const length = trim && !trim.toEnd ? ['-t', seconds(trim.end - trim.start, trim.exact)] : [];
   const effectiveThreads = isCopy ? [] : threadArgs;
 
   const outputFilename = `${sanitizeFilename(outputName)}.${containerName}`;
@@ -345,6 +357,7 @@ export const createFFmpegArgs = (
     // The video, copied as it is. 'V' leaves out cover art; '?' allows inputs without video.
     args.unshift('-map', '0:V?');
     args.push('-c:V', 'copy');
+    if (trim?.frameCount && trim.frameCount > 0) args.push('-frames:v', String(trim.frameCount));
     // MKV to MKV: copy the subtitles and attachments (such as fonts) too. Subtitles from
     // other containers (e.g. MP4's mov_text) can't be copied into MKV, so they're left out.
     if (inputExtension === '.mkv' && extension === '.mkv') args.push('-map', '0:s?', '-map', '0:t?', '-c:s', 'copy');
@@ -352,8 +365,8 @@ export const createFFmpegArgs = (
   args.push(...format.args(settings));
   if (!format.copiesAudio) args.push(...downmixArgs(format.stereoOnly, settings.downmixToStereo));
 
-  const seek = trim && trim.start > 0 ? ['-ss', seconds(trim.start)] : [];
-  const length = trim ? ['-t', seconds(trim.end - trim.start)] : [];
+  const seek = trim && trim.start > 0 ? ['-ss', seconds(trim.start, trim.exact)] : [];
+  const length = trim && !trim.toEnd ? ['-t', seconds(trim.end - trim.start, trim.exact)] : [];
   const outputFilename = sanitizeFilename(outputName) + extension;
   // MKV refuses video packets without a PTS. Inputs from containers that don't need one (e.g.
   // MPEG-PS, or AVI with B-frames) can lack them, so make the missing ones up. Containers that

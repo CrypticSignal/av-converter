@@ -22,11 +22,13 @@ export interface SliderProps<Value extends number | readonly number[]> {
   valueText?: React.ReactNode;
   /** Names each handle for screen readers, when they need their own names (e.g. "Start", "End"). */
   getAriaLabel?: (index: number) => string;
+  /** Optional tick positions along the track (in the same units as min/max), e.g. IDR frame timestamps. */
+  marks?: readonly number[];
   className?: string;
 }
 
 const Slider = <Value extends number | readonly number[]>({
-  value, min, max, step, largeStep = step * 10, onChange, formatValue, label, valueText, getAriaLabel, className = '',
+  value, min, max, step, largeStep = step * 10, onChange, formatValue, label, valueText, getAriaLabel, marks, className = '',
 }: SliderProps<Value>) => {
   const values: readonly number[] = typeof value === 'number' ? [value] : value as readonly number[];
   return (
@@ -51,6 +53,17 @@ const Slider = <Value extends number | readonly number[]>({
       <BaseSlider.Control className="flex h-6 w-full cursor-pointer items-center">
         <BaseSlider.Track className="relative h-1.5 w-full rounded-full bg-white/10">
           <BaseSlider.Indicator className="rounded-full bg-linear-to-r from-violet-500 to-cyan-400" />
+          {marks && max > min && marks.map((mark, index) => {
+            const pct = Math.max(0, Math.min(100, ((mark - min) / (max - min)) * 100));
+            return (
+              <span
+                key={index}
+                aria-hidden="true"
+                style={{ left: `${pct}%` }}
+                className="pointer-events-none absolute top-1/2 h-2.5 w-0.5 -translate-x-1/2 -translate-y-1/2 rounded-full bg-cyan-300/60"
+              />
+            );
+          })}
           {values.map((thumbValue, index) => (
             <BaseSlider.Thumb
               key={index}
