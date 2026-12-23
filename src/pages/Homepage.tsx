@@ -26,10 +26,16 @@ import { formatCommand } from '../utils/parseArgs';
 import { extractManualTail, manualCommandArgs, videoThreadArgs } from '../utils/manualCommand';
 import { estimateOutputBytes } from '../utils/estimateOutputSize';
 import { loadSettings, saveSettings } from '../utils/savedSettings';
-import { probeFile, probeKeyframes, type StreamInfo } from '../utils/probeFile';
+import { probeFile, probeKeyframes, type MediaInfo, type StreamInfo } from '../utils/probeFile';
 import { isImageFile, isVideoFile } from '../utils/isVideoFile';
 import { decodeHeifToPng, isHeifFile } from '../utils/heif';
 import { discardOutput, freeOutputSpace, removeAbandonedOutputs } from '../utils/outputStorage';
+import {
+  canRemuxForPreview,
+  generateVideoPreview,
+  shouldAutoGeneratePreview,
+  type PreviewMode,
+} from '../utils/videoPreview';
 import MediaInfoPanel, { type MediaInfoState } from '../components/MediaInfoPanel';
 import OutputPreview from '../components/OutputPreview';
 import { FORMATS, type Codec, type FormatSettings, type SetSetting } from '../formats';
@@ -42,7 +48,12 @@ import Button from '../components/Button';
 import ChoiceGroup from '../components/ChoiceGroup';
 import DownmixControl from '../components/DownmixControl';
 import FileInput from '../components/FileInput';
-import VideoTrimmer, { buildCutPoints, snapTrimToCutPoints, type IdrProbeState } from '../components/VideoTrimmer';
+import VideoTrimmer, {
+  buildCutPoints,
+  snapTrimToCutPoints,
+  type FallbackVideoPreviewState,
+  type IdrProbeState,
+} from '../components/VideoTrimmer';
 import SelectField from '../components/SelectField';
 import TextField from '../components/TextField';
 import YesNoRadio from '../components/YesNoRadio';
@@ -129,6 +140,7 @@ const Homepage = (): React.JSX.Element => {
   // Manual mode: the user types everything after `ffmpeg -i <input>` themselves.
   const [manualCommandInput, setManualCommandInput] = useState('');
   const [manualMode, setManualMode] = useState(false);
+  const manualModeRef = useRef(false);
   const [copiedCommand, setCopiedCommand] = useState(false);
   const copyTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
   useEffect(() => () => {
@@ -147,6 +159,25 @@ const Homepage = (): React.JSX.Element => {
   const idrToken = useRef<object | null>(null);
   const useIdrFramesRef = useRef(false);
   const probedDurationRef = useRef<number | undefined>(undefined);
+
+  // Fallback browser-playable MP4 preview generated for formats <video> can't play natively (e.g. WMV).
+  // Strictly for preview/trimming: the original `file` is always used for probing and conversion.
+  const [videoPreview, setVideoPreview] = useState<FallbackVideoPreviewState | null>(null);
+  const [previewAsset, setPreviewAsset] = useState<{
+    url: string;
+    mode: PreviewMode;
+    storageFolder?: string[];
+  } | null>(null);
+  const nativeVideoFailedRef = useRef(false);
+  const previewToken = useRef<object | null>(null);
+  const previewAbortRef = useRef<AbortController | null>(null);
+  const previewPromiseRef = useRef<Promise<void> | null>(null);
+  // Release any generated preview URL and OPFS folder when replaced or unmounted.
+  useEffect(() => () => {
+    if (!previewAsset) return;
+    URL.revokeObjectURL(previewAsset.url);
+    if (previewAsset.storageFolder) void discardOutput(previewAsset.storageFolder);
+  }, [previewAsset]);
 
   // The last converted file (whether kept on disk in OPFS or held in memory), shown in
   // <OutputPreview> for playback, re-download, or chaining as the next input.
@@ -187,16 +218,61 @@ const Homepage = (): React.JSX.Element => {
     }
   }, []);
 
+  /** Terminate the current FFmpeg worker without touching conversion session state. */
+  const resetWorker = useCallback(() => {
+    const current = ffmpegRef.current;
+    ffmpegRef.current = null;
+    current?.terminate();
+  }, []);
+
   /** Terminate the FFmpeg worker immediately (used on unmount, non-isolated cancel, or abort timeout). */
   const stopWorker = useCallback(() => {
     clearCancelFallback();
     abortControllerRef.current?.abort();
     abortControllerRef.current = null;
+    previewToken.current = null;
+    previewAbortRef.current?.abort();
+    previewAbortRef.current = null;
+    previewPromiseRef.current = null;
     session.current = null;
-    const current = ffmpegRef.current;
-    ffmpegRef.current = null;
-    current?.terminate();
-  }, [clearCancelFallback]);
+    resetWorker();
+  }, [clearCancelFallback, resetWorker]);
+
+  /**
+   * Cancel any in-progress fallback preview generation. Uses cooperative AbortSignal when
+   * cross-origin isolated so the WASM core stays warm; terminates the worker if it doesn't
+   * unwind promptly or when SharedArrayBuffer is unavailable.
+   */
+  const abortPreview = useCallback(async (nextState: FallbackVideoPreviewState | null = null) => {
+    previewToken.current = null;
+    const controller = previewAbortRef.current;
+    const pending = previewPromiseRef.current;
+    previewAbortRef.current = null;
+    previewPromiseRef.current = null;
+    setVideoPreview(nextState);
+    if (!controller && !pending) return;
+
+    const canAbortCooperatively = Boolean(
+      controller && globalThis.crossOriginIsolated === true && typeof SharedArrayBuffer !== 'undefined',
+    );
+    if (canAbortCooperatively && controller) {
+      controller.abort();
+      if (pending) {
+        let timedOut = false;
+        let timer: ReturnType<typeof setTimeout> | undefined;
+        await Promise.race([
+          pending,
+          new Promise<void>(resolve => {
+            timer = setTimeout(() => { timedOut = true; resolve(); }, ABORT_GRACE_MS);
+          }),
+        ]);
+        clearTimeout(timer);
+        if (timedOut) resetWorker();
+      }
+    } else if (pending) {
+      resetWorker();
+    }
+  }, [resetWorker]);
 
   // Create FFmpeg when the page opens, and stop it when the visitor leaves the page.
   useEffect(() => {
@@ -384,12 +460,113 @@ const Homepage = (): React.JSX.Element => {
   const editInManualMode = () => {
     if (!livePreview || !file) return;
     setManualCommandInput(extractManualTail(livePreview.args, file.name));
+    manualModeRef.current = true;
     setManualMode(true);
+    if (previewPromiseRef.current) void abortPreview({ status: 'cancelled' });
   };
 
   // ---------------------------------------------------------------------------
   // Event handlers.
   // ---------------------------------------------------------------------------
+
+  /** Generate a browser-playable MP4 preview (with audio) for a video the browser can't decode natively. */
+  const startVideoPreview = useCallback((
+    targetFile: File,
+    info: MediaInfo | undefined,
+    { forceTranscode = false }: { forceTranscode?: boolean } = {},
+  ) => {
+    if (session.current) return;
+    const instance = ffmpegRef.current ?? new FFmpeg();
+    ffmpegRef.current = instance;
+    const token = {};
+    previewToken.current = token;
+    const controller = new AbortController();
+    previewAbortRef.current = controller;
+    const videoCodec = info?.streams.find(stream => stream.type === 'video')?.codec;
+    const initialMode: PreviewMode = !forceTranscode && canRemuxForPreview(videoCodec) ? 'remux' : 'transcode';
+    setPreviewAsset(null);
+    setVideoPreview({ status: 'generating', mode: initialMode });
+
+    const isActive = () => previewToken.current === token && ffmpegRef.current === instance && !session.current;
+    const run = generateVideoPreview(instance, {
+      file: targetFile,
+      duration: info?.duration,
+      videoCodec,
+      forceTranscode,
+      signal: controller.signal,
+      isActive,
+      onProgress: ({ mode, percent }) => {
+        if (!isActive()) return;
+        setVideoPreview(previous =>
+          previous?.status === 'generating' && previous.mode === mode && previous.percent === percent
+            ? previous
+            : { status: 'generating', mode, percent },
+        );
+      },
+    }).then(
+      generated => {
+        if (!isActive()) {
+          URL.revokeObjectURL(generated.url);
+          if (generated.storageFolder) void discardOutput(generated.storageFolder);
+          return;
+        }
+        setPreviewAsset({ url: generated.url, mode: generated.mode, storageFolder: generated.storageFolder });
+        setVideoPreview({ status: 'ready', url: generated.url, mode: generated.mode });
+      },
+      () => {
+        if (!isActive()) return;
+        if (!instance.loaded) ffmpegRef.current = null;
+        setVideoPreview({ status: 'failed' });
+      },
+    ).finally(() => {
+      if (previewToken.current === token) {
+        previewAbortRef.current = null;
+        previewPromiseRef.current = null;
+      }
+    });
+    previewPromiseRef.current = run;
+  }, []);
+
+  /** Auto-start fallback preview generation for short/remuxable videos, or prompt for very long ones. */
+  const maybeStartVideoPreview = useCallback((targetFile: File, info: MediaInfo | undefined) => {
+    if (session.current || manualModeRef.current) return;
+    if (shouldAutoGeneratePreview(targetFile, info)) {
+      startVideoPreview(targetFile, info);
+    } else {
+      setVideoPreview({ status: 'prompt' });
+    }
+  }, [startVideoPreview]);
+
+  /** Called when the browser's native <video> element cannot decode the selected file (e.g. WMV). */
+  const onNativePreviewError = () => {
+    if (!file || isImageFile(file)) return;
+    nativeVideoFailedRef.current = true;
+    if (videoPreview !== null) return;
+    if (!mediaInfo || mediaInfo.status === 'loading') {
+      setVideoPreview({ status: 'preparing' });
+      return;
+    }
+    maybeStartVideoPreview(file, probedInfo);
+  };
+
+  /** If a fast-remuxed MP4 preview wasn't playable either (e.g. 10-bit H.264), retry with full transcode. */
+  const onFallbackPreviewError = () => {
+    if (file && videoPreview?.status === 'ready' && videoPreview.mode === 'remux') {
+      startVideoPreview(file, probedInfo, { forceTranscode: true });
+      return;
+    }
+    setPreviewAsset(null);
+    setVideoPreview({ status: 'failed' });
+  };
+
+  const onGeneratePreview = () => {
+    if (!file || session.current) return;
+    startVideoPreview(file, probedInfo);
+  };
+
+  const onCancelPreview = () => {
+    void abortPreview({ status: 'cancelled' });
+  };
 
   /** Toggle strict IDR-frame trimming; enabling switches Video encoder to Copy video (still changeable). */
   const onUseIdrFramesChange = (enabled: boolean) => {
@@ -413,35 +590,44 @@ const Homepage = (): React.JSX.Element => {
     }
     if (idrState?.status === 'loading') return;
 
-    const instance = ffmpegRef.current ?? new FFmpeg();
-    ffmpegRef.current = instance;
+    const targetFile = file;
+    const codecHint = videoStream?.codec;
     const token = {};
     idrToken.current = token;
-    const active = () => idrToken.current === token && ffmpegRef.current === instance;
     setIdrState({ status: 'loading' });
-    probeKeyframes(instance, file, videoStream?.codec, active).then(
-      result => {
-        if (!active()) return;
-        setIdrState({ status: 'ready', result });
-        if (!useIdrFramesRef.current) return;
-        setTrim(current => {
-          if (!current) return null;
-          const snapDuration = probedDurationRef.current ?? Math.max(current.end, result.keyframes.at(-1)?.time ?? 0);
-          const points = buildCutPoints(result.keyframes, snapDuration);
-          return points.length >= 2 ? snapTrimToCutPoints(points, current.start, current.end) : null;
-        });
-      },
-      () => { if (active()) setIdrState({ status: 'failed' }); },
-    );
+    void (async () => {
+      if (previewPromiseRef.current) await abortPreview({ status: 'cancelled' });
+      if (idrToken.current !== token) return;
+      const instance = ffmpegRef.current ?? new FFmpeg();
+      ffmpegRef.current = instance;
+      const active = () => idrToken.current === token && ffmpegRef.current === instance;
+      probeKeyframes(instance, targetFile, codecHint, active).then(
+        result => {
+          if (!active()) return;
+          setIdrState({ status: 'ready', result });
+          if (!useIdrFramesRef.current) return;
+          setTrim(current => {
+            if (!current) return null;
+            const snapDuration = probedDurationRef.current ?? Math.max(current.end, result.keyframes.at(-1)?.time ?? 0);
+            const points = buildCutPoints(result.keyframes, snapDuration);
+            return points.length >= 2 ? snapTrimToCutPoints(points, current.start, current.end) : null;
+          });
+        },
+        () => { if (active()) setIdrState({ status: 'failed' }); },
+      );
+    })();
   };
 
   /** Select a browser-readable `currentFile` as the active input and start probing it. */
   const activateFile = (currentFile: File | undefined) => {
-    // Forget the previous file's information, track choice, and visual edits.
+    // Forget the previous file's information, preview, track choice, and visual edits.
     probeToken.current = null;
     idrToken.current = null;
     useIdrFramesRef.current = false;
     probedDurationRef.current = undefined;
+    nativeVideoFailedRef.current = false;
+    void abortPreview(null);
+    setPreviewAsset(null);
     setMediaInfo(null);
     setChosenTrack(null);
     setTrim(null);
@@ -474,8 +660,21 @@ const Homepage = (): React.JSX.Element => {
         if (!probeActive()) return;
         probedDurationRef.current = info.duration;
         setMediaInfo({ status: 'ready', info });
+        if (nativeVideoFailedRef.current) {
+          if (info.streams.some(stream => stream.type === 'video')) {
+            maybeStartVideoPreview(currentFile, info);
+          } else {
+            setVideoPreview(null);
+          }
+        }
       },
-      () => { if (probeActive()) setMediaInfo({ status: 'failed' }); },
+      () => {
+        if (!probeActive()) return;
+        setMediaInfo({ status: 'failed' });
+        if (nativeVideoFailedRef.current && isVideoFile(currentFile)) {
+          maybeStartVideoPreview(currentFile, undefined);
+        }
+      },
     );
   };
 
@@ -617,58 +816,72 @@ const Homepage = (): React.JSX.Element => {
 
     // Show the command as it would be typed in a terminal.
     setFfmpegCommand(`ffmpeg ${formatCommand(ffmpegArgs)}`);
-    // Reuse the loaded worker when available; create a new one after a hard stop or crash.
-    const ffmpeg = ffmpegRef.current ?? new FFmpeg();
-    ffmpegRef.current = ffmpeg;
     // Mark this conversion as the current one. isActive() turns false if it's cancelled
     // or the page closes, and convertFile then stops reporting progress.
     const currentSession = {};
     session.current = currentSession;
     const controller = new AbortController();
     abortControllerRef.current = controller;
-    const isActive = () => session.current === currentSession && ffmpegRef.current === ffmpeg;
+    const targetFile = file;
+    const knownTimeline = !manualMode && !isImage;
+    const outputDuration = !manualMode && !isImage && offersTrim && trim ? trim.end - trim.start : undefined;
+    const shouldAbortPreview = previewPromiseRef.current !== null || videoPreview?.status === 'preparing';
     setLogs('');
     setOutput(null);
     setIsConverting(true);
-    markConversionStarted(file.name);
-    // Run the conversion in the background. convertFile reports back through these callbacks.
-    void convertFile(ffmpeg, {
-      file,
-      ffmpegArgs,
-      outputFilename,
-      // Manual commands and single-image outputs don't have a meaningful duration percentage.
-      knownTimeline: !manualMode && !isImage,
-      // When trimmed, a percentage is of the trimmed part.
-      outputDuration: !manualMode && !isImage && offersTrim && trim ? trim.end - trim.start : undefined,
-      signal: controller.signal,
-      isActive,
-      onAlert: (severity, message) => setAlert({ severity, message }),
-      onStatus: setStatus,
-      // Keep only the last 100,000 characters of the log, so a long conversion can't use up memory.
-      onLog: message => setLogs(previous => (previous + message + '\n').slice(-100_000)),
-      onOutput: converted => {
-        // Keep the converted file for preview, re-download, and chaining, or free it if this
-        // conversion was cancelled meanwhile.
-        if (isActive()) {
-          setOutput(converted);
-        } else {
-          URL.revokeObjectURL(converted.url);
-          if (converted.storageFolder) void discardOutput(converted.storageFolder);
-        }
-      },
-    }).finally(() => {
-      // Cooperative cancel finished unwinding cleanly: keep the worker warm and cancel the kill timer.
-      if (abortControllerRef.current === controller) {
-        abortControllerRef.current = null;
-        clearCancelFallback();
+    markConversionStarted(targetFile.name);
+
+    void (async () => {
+      if (shouldAbortPreview) {
+        await abortPreview({ status: 'cancelled' });
+        if (session.current !== currentSession) return;
       }
-      if (!isActive()) return;
-      markConversionEnded();
-      session.current = null;
-      setIsConverting(false);
-      // If FFmpeg stopped responding, convertFile stopped its worker: start a fresh one next time.
-      if (!ffmpeg.loaded) ffmpegRef.current = null;
-    });
+      // Reuse the loaded worker when available; create a new one after a hard stop or crash.
+      const ffmpeg = ffmpegRef.current ?? new FFmpeg();
+      ffmpegRef.current = ffmpeg;
+      const isActive = () => session.current === currentSession && ffmpegRef.current === ffmpeg;
+      try {
+        // Run the conversion in the background against the original input file (never the preview).
+        await convertFile(ffmpeg, {
+          file: targetFile,
+          ffmpegArgs,
+          outputFilename,
+          // Manual commands and single-image outputs don't have a meaningful duration percentage.
+          knownTimeline,
+          // When trimmed, a percentage is of the trimmed part.
+          outputDuration,
+          signal: controller.signal,
+          isActive,
+          onAlert: (severity, message) => setAlert({ severity, message }),
+          onStatus: setStatus,
+          // Keep only the last 100,000 characters of the log, so a long conversion can't use up memory.
+          onLog: message => setLogs(previous => (previous + message + '\n').slice(-100_000)),
+          onOutput: converted => {
+            // Keep the converted file for preview, re-download, and chaining, or free it if this
+            // conversion was cancelled meanwhile.
+            if (isActive()) {
+              setOutput(converted);
+            } else {
+              URL.revokeObjectURL(converted.url);
+              if (converted.storageFolder) void discardOutput(converted.storageFolder);
+            }
+          },
+        });
+      } finally {
+        // Cooperative cancel finished unwinding cleanly: keep the worker warm and cancel the kill timer.
+        if (abortControllerRef.current === controller) {
+          abortControllerRef.current = null;
+          clearCancelFallback();
+        }
+        if (isActive()) {
+          markConversionEnded();
+          session.current = null;
+          setIsConverting(false);
+          // If FFmpeg stopped responding, convertFile stopped its worker: start a fresh one next time.
+          if (!ffmpeg.loaded) ffmpegRef.current = null;
+        }
+      }
+    })();
   };
 
   // ---------------------------------------------------------------------------
@@ -719,8 +932,17 @@ const Homepage = (): React.JSX.Element => {
             {mediaInfo && <MediaInfoPanel state={mediaInfo} showNoAudioWarning={!isImage && !isImageInput} />}
             <div className="mt-4 text-left">
               <label className="inline-flex cursor-pointer items-center gap-2.5 text-sm text-slate-300 hover:text-white">
-                <input type="checkbox" className="checkbox" checked={manualMode}
-                  onChange={event => setManualMode(event.target.checked)} />
+                <input
+                  type="checkbox"
+                  className="checkbox"
+                  checked={manualMode}
+                  onChange={event => {
+                    const enabled = event.target.checked;
+                    manualModeRef.current = enabled;
+                    setManualMode(enabled);
+                    if (enabled && previewPromiseRef.current) void abortPreview({ status: 'cancelled' });
+                  }}
+                />
                 Write my own FFmpeg command
               </label>
             </div>
@@ -792,6 +1014,11 @@ const Homepage = (): React.JSX.Element => {
                     onCropChange={setCrop}
                     rotate={rotate}
                     onRotateChange={setRotate}
+                    fallbackPreview={videoPreview}
+                    onNativePreviewError={onNativePreviewError}
+                    onFallbackPreviewError={onFallbackPreviewError}
+                    onGeneratePreview={onGeneratePreview}
+                    onCancelPreview={onCancelPreview}
                   />
                 </Step>
               )}
