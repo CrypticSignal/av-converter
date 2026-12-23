@@ -12,7 +12,15 @@ import { convertFile, loadFFmpeg, OUT_OF_MEMORY_ADVICE, type ConvertedFile } fro
 import { markConversionEnded, markConversionStarted, takeUnfinishedConversion } from '../utils/unfinishedConversion';
 import OperationStatus from '../components/OperationStatus';
 import type { OperationProgress } from '../utils/progress';
-import { allowsAllAudioTracks, createFFmpegArgs, createVideoArgs, videoHasAudio, type AudioTrack, type Trim } from '../utils/createFFmpegArgs';
+import {
+  allowsAllAudioTracks,
+  createFFmpegArgs,
+  createVideoArgs,
+  videoHasAudio,
+  type AudioTrack,
+  type CropRect,
+  type Trim,
+} from '../utils/createFFmpegArgs';
 import { formatCommand } from '../utils/parseArgs';
 import { manualCommandArgs, videoThreadArgs } from '../utils/manualCommand';
 import { loadSettings, saveSettings } from '../utils/savedSettings';
@@ -22,6 +30,7 @@ import { discardOutput, freeOutputSpace, removeAbandonedOutputs } from '../utils
 import MediaInfoPanel, { type MediaInfoState } from '../components/MediaInfoPanel';
 import OutputPreview from '../components/OutputPreview';
 import { FORMATS, type Codec, type FormatSettings, type SetSetting } from '../formats';
+import { videoEncoderOf } from '../videoEncoders';
 import { VideoEncoderSettings, VideoFormatPicker, useVideoAudioDefault } from '../components/VideoSettings';
 // General Components
 import Alert, { type AlertSeverity } from '../components/Alert';
@@ -100,8 +109,11 @@ const Homepage = (): React.JSX.Element => {
   // The audio track the user picked, or null for the format's default (see audioTrack below).
   // Track numbers only make sense for this file, so unlike the settings this isn't saved.
   const [chosenTrack, setChosenTrack] = useState<AudioTrack | null>(null);
-  // The part of the video to convert, or null for all of it. Like the track, only for this file.
+  // The part of the file to convert, or null for all of it. Like the track, only for this file.
   const [trim, setTrim] = useState<Trim | null>(null);
+  // Visual edits for re-encoded video outputs, per file.
+  const [crop, setCrop] = useState<CropRect | null>(null);
+  const [rotate, setRotate] = useState(0);
   const [isConverting, setIsConverting] = useState(false);
 
   // Manual mode: the user types everything after `ffmpeg -i <input>` themselves.
@@ -194,12 +206,14 @@ const Homepage = (): React.JSX.Element => {
   // Whether the video is re-encoded with one of VIDEO_ENCODERS (see VideoSettings.tsx), rather
   // than converting the audio.
   const isVideo = settings.outputType === 'video';
-  // The selected file's audio tracks, once ffprobe has read it.
-  const audioStreams = mediaInfo?.status === 'ready'
-    ? mediaInfo.info.streams.filter(stream => stream.type === 'audio') : [];
+  // The selected file's streams and duration, once ffprobe has read them.
+  const probedInfo = mediaInfo?.status === 'ready' ? mediaInfo.info : undefined;
+  const audioStreams = probedInfo
+    ? probedInfo.streams.filter(stream => stream.type === 'audio') : [];
+  const videoStream = probedInfo?.streams.find(stream => stream.type === 'video');
   // False when ffprobe found no video stream: then "Keep the video" isn't offered and the
   // conversion behaves as if "I want an audio file" is selected.
-  const hasVideoStream = !(mediaInfo?.status === 'ready' && !mediaInfo.info.streams.some(stream => stream.type === 'video'));
+  const hasVideoStream = !(probedInfo && !videoStream);
   const keepsVideo = Boolean(format.keepVideo && settings.isKeepVideo && hasVideoStream);
   // Settings with that applied, for working out the arguments.
   const effectiveSettings = hasVideoStream || !settings.isKeepVideo ? settings : { ...settings, isKeepVideo: false };
@@ -220,8 +234,13 @@ const Homepage = (): React.JSX.Element => {
   // switches to a format that holds only one.
   const audioTrack: AudioTrack = chosenTrack === 'all' && !allowsAll ? 0
     : chosenTrack ?? (!isVideo && format.allAudioTracks ? 'all' : 0);
-  // Whether to offer trimming: for video outputs, unless ffprobe found no video in the file.
-  const offersTrim = isVideo && file !== undefined && hasVideoStream;
+  // Offer trimming for any selected audio or video file.
+  const offersTrim = file !== undefined;
+  // Offer interactive crop & rotate for re-encoded video outputs (not stream copy).
+  const allowTransform = isVideo && hasVideoStream && videoEncoderOf(settings) !== 'copy';
+  // Use the video player when the input looks like video (or ffprobe found a video stream), else audio.
+  const trimMediaKind: 'video' | 'audio' = file && (videoStream !== undefined || (hasVideoStream && isVideoFile(file)))
+    ? 'video' : 'audio';
   // The steps after "Pick a format" move down one when the Trim step is shown.
   const afterTrim = offersTrim ? 1 : 0;
   // Whether there's audio in the output to pick a track for.
@@ -239,11 +258,13 @@ const Homepage = (): React.JSX.Element => {
 
   /** Select `currentFile` as the active input and start probing it. */
   const selectFile = (currentFile: File | undefined) => {
-    // Forget the previous file's information and track choice.
+    // Forget the previous file's information, track choice, and visual edits.
     probeToken.current = null;
     setMediaInfo(null);
     setChosenTrack(null);
     setTrim(null);
+    setCrop(null);
+    setRotate(0);
     setFile(currentFile);
     if (!currentFile) return;
     setAlert(null);
@@ -324,11 +345,27 @@ const Homepage = (): React.JSX.Element => {
     let ffmpegArgs: string[];
     let outputFilename: string;
     try {
+      const activeTrim = offersTrim ? trim ?? undefined : undefined;
       ({ ffmpegArgs, outputFilename } = manualMode
         ? manualCommandArgs(file.name, manualCommandInput)
         : isVideo
-          ? createVideoArgs(file.name, settings, outputName.trim(), audioTrack, videoThreadArgs(), offersTrim ? trim ?? undefined : undefined)
-          : createFFmpegArgs(file.name, codec, effectiveSettings, outputName.trim(), audioTrack));
+          ? createVideoArgs(
+              file.name,
+              settings,
+              outputName.trim(),
+              audioTrack,
+              videoThreadArgs(),
+              activeTrim,
+              {
+                crop: allowTransform ? crop : null,
+                rotate: allowTransform ? rotate : 0,
+                width: videoStream?.width,
+                height: videoStream?.height,
+                fps: videoStream?.fps,
+                duration: probedInfo?.duration,
+              },
+            )
+          : createFFmpegArgs(file.name, codec, effectiveSettings, outputName.trim(), audioTrack, activeTrim));
     } catch (error) {
       setAlert({ severity: 'error', message: (error as Error).message });
       return;
@@ -357,7 +394,7 @@ const Homepage = (): React.JSX.Element => {
       // input's duration can't be used to show a percentage.
       knownTimeline: !manualMode,
       // When trimmed, a percentage is of the trimmed part.
-      outputDuration: !manualMode && isVideo && offersTrim && trim ? trim.end - trim.start : undefined,
+      outputDuration: !manualMode && offersTrim && trim ? trim.end - trim.start : undefined,
       isActive,
       onAlert: (severity, message) => setAlert({ severity, message }),
       onStatus: setStatus,
@@ -475,19 +512,37 @@ const Homepage = (): React.JSX.Element => {
                 {!isVideo && audioTrackPicker}
               </Step>
 
-              {/* Video only: a preview with start and end handles, to convert part of the video. */}
+              {/* Trim (for any audio/video file), plus interactive crop & rotate for re-encoded video. */}
               {offersTrim && (
-                <Step n={3} title="Trim (optional)">
-                  <VideoTrimmer file={file} trim={trim} onChange={setTrim}
-                    duration={mediaInfo?.status === 'ready' ? mediaInfo.info.duration : undefined}
+                <Step n={3} title={allowTransform ? 'Trim, crop & rotate (optional)' : 'Trim (optional)'}>
+                  <VideoTrimmer
+                    file={file}
+                    mediaKind={trimMediaKind}
+                    trim={trim}
+                    onChange={setTrim}
+                    duration={probedInfo?.duration}
+                    width={videoStream?.width}
+                    height={videoStream?.height}
+                    fps={videoStream?.fps}
                     // Failed, or read the file but found no duration.
-                    probeFailed={mediaInfo?.status === 'failed' || (mediaInfo?.status === 'ready' && !mediaInfo.info.duration)} />
+                    probeFailed={mediaInfo?.status === 'failed' || (mediaInfo?.status === 'ready' && !mediaInfo.info.duration)}
+                    allowTransform={allowTransform}
+                    crop={crop}
+                    onCropChange={setCrop}
+                    rotate={rotate}
+                    onRotateChange={setRotate}
+                  />
                 </Step>
               )}
 
               <Step n={3 + afterTrim} title="Encoder settings">
                 {isVideo
-                  ? <VideoEncoderSettings settings={settings} set={update} audioTrackPicker={audioTrackPicker} />
+                  ? <VideoEncoderSettings
+                      settings={settings}
+                      set={update}
+                      audioTrackPicker={audioTrackPicker}
+                      hasDuration={Boolean(trim || probedInfo?.duration)}
+                    />
                   : <format.Panel settings={settings} set={update} />}
 
                 {/* Options every format shares, shown only where they apply. */}

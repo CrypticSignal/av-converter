@@ -43,11 +43,21 @@ export interface FormatSettings {
   videoAudio: 'encode' | 'copy' | 'none';
   /** The audio format when the audio is re-encoded (see VIDEO_AUDIO_FORMATS). Ignored if the container can't hold it. */
   videoAudioFormat: string;
-  /** 'original', or frames per second. */
+  /** 'original', percentage ('50%', '25%'), 'custom', or frames per second. */
   videoFps: string;
-  /** 'original', or pixels. With only one of width and height set, the other keeps the aspect ratio. */
+  /** Custom FPS when videoFps === 'custom'. */
+  videoFpsCustom: string;
+  /** 'original', percentage ('50%', '25%'), 'custom', or pixels. With only one of width and height set, the other keeps the aspect ratio. */
   videoWidth: string;
+  /** Custom width in pixels when videoWidth === 'custom'. */
+  videoWidthCustom: string;
   videoHeight: string;
+  /** Custom height in pixels when videoHeight === 'custom'. */
+  videoHeightCustom: string;
+  /** 'crf' uses the encoder's constant-quality slider; 'size' targets videoTargetMb. */
+  videoQualityMode: 'crf' | 'size';
+  /** Target output size in MB when videoQualityMode === 'size'. */
+  videoTargetMb: string;
   wmaBitrate: string;
   mp2Bitrate: string;
   x264Crf: string;
@@ -93,8 +103,13 @@ export const DEFAULT_SETTINGS: FormatSettings = {
   videoAudio: 'encode',
   videoAudioFormat: 'AAC',
   videoFps: 'original',
+  videoFpsCustom: '',
   videoWidth: 'original',
+  videoWidthCustom: '',
   videoHeight: 'original',
+  videoHeightCustom: '',
+  videoQualityMode: 'crf',
+  videoTargetMb: '10',
   wmaBitrate: '192',
   mp2Bitrate: '224',
   x264Crf: '23',

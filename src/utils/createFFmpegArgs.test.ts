@@ -277,4 +277,128 @@ describe('video encoders', () => {
       if (audioFormats?.includes('AAC')) expect(audioFormats[0]).toBe('AAC');
     }
   });
+
+  it('copies the video stream without filters or encoder thread caps when copy is selected', () => {
+    const args = createVideoArgs(
+      'in.mkv',
+      { ...DEFAULT_SETTINGS, outputType: 'video', videoEncoder: 'copy', videoContainer: 'mp4', videoWidth: '640', videoFps: '15' },
+      'output',
+      0,
+      ['-threads', '4'],
+      { start: 5, end: 15 },
+      { crop: { x: 0.1, y: 0.1, w: 0.5, h: 0.5 }, rotate: 90, width: 1920, height: 1080 },
+    ).ffmpegArgs;
+    expect(args).toEqual([
+      '-ss', '5', '-i', 'in.mkv', '-t', '10',
+      '-map', '0:V:0', '-map', '0:a:0?', '-c:v', 'copy',
+      '-c:a', 'aac', '-b:a', '192k', 'output.mp4',
+    ]);
+  });
+
+  it('calculates video bitrate from target file size (MB), clip duration, and audio bitrate', () => {
+    const args = createVideoArgs(
+      'in.mp4',
+      {
+        ...DEFAULT_SETTINGS,
+        outputType: 'video',
+        videoEncoder: 'libx264',
+        videoContainer: 'mp4',
+        videoQualityMode: 'size',
+        videoTargetMb: '10',
+        aacBitrate: '128',
+      },
+      'output',
+      0,
+      [],
+      { start: 10, end: 70 }, // 60s clip
+    ).ffmpegArgs;
+    // floor(10 * 8192 * 0.96 / 60) = 1310 kbps total -> 1310 - 128 = 1182k video
+    expect(args).toContain('-b:v');
+    expect(args[args.indexOf('-b:v') + 1]).toBe('1182k');
+    expect(args[args.indexOf('-maxrate') + 1]).toBe('1182k');
+    expect(args[args.indexOf('-bufsize') + 1]).toBe('2364k');
+    expect(args).not.toContain('-crf');
+    expect(args).toContain('-preset');
+  });
+
+  it('rejects target size mode when duration is unknown or target MB is invalid', () => {
+    expect(() => createVideoArgs(
+      'in.mp4',
+      { ...DEFAULT_SETTINGS, outputType: 'video', videoEncoder: 'libx264', videoQualityMode: 'size', videoTargetMb: '10' },
+      'output',
+      0,
+    )).toThrow(/duration/i);
+    expect(() => createVideoArgs(
+      'in.mp4',
+      { ...DEFAULT_SETTINGS, outputType: 'video', videoEncoder: 'libx264', videoQualityMode: 'size', videoTargetMb: '0' },
+      'output',
+      0,
+      [],
+      undefined,
+      { duration: 30 },
+    )).toThrow(/target size/i);
+  });
+
+  it('builds rotate, even-aligned crop, percentage/custom fps and scale filters in order', () => {
+    const args = createVideoArgs(
+      'in.mp4',
+      {
+        ...DEFAULT_SETTINGS,
+        outputType: 'video',
+        videoEncoder: 'ffv1',
+        videoContainer: 'mkv',
+        videoAudio: 'none',
+        videoFps: '50%',
+        videoWidth: '50%',
+      },
+      'output',
+      0,
+      [],
+      undefined,
+      {
+        rotate: 90,
+        crop: { x: 0.1, y: 0.2, w: 0.5, h: 0.5 },
+        width: 1920,
+        height: 1080,
+        fps: 60,
+      },
+    ).ffmpegArgs;
+    // After 90 deg rotation, dimensions are 1080x1920 -> x=108, y=384, w=540, h=960
+    expect(args[args.indexOf('-vf') + 1]).toBe('transpose=1,crop=540:960:108:384,fps=30,scale=trunc(iw*0.5/2)*2:-2');
+  });
+
+  it('supports custom resolution and custom FPS, rounding custom dimensions to even numbers', () => {
+    const args = video({
+      videoEncoder: 'ffv1',
+      videoContainer: 'mkv',
+      videoAudio: 'none',
+      videoFps: 'custom',
+      videoFpsCustom: '23.976',
+      videoWidth: 'custom',
+      videoWidthCustom: '721',
+      videoHeight: 'custom',
+      videoHeightCustom: '405',
+    }).ffmpegArgs;
+    expect(args[args.indexOf('-vf') + 1]).toBe('fps=23.976,scale=722:406');
+  });
+
+  it('supports arbitrary rotation angles and skips full-frame crops', () => {
+    const args = createVideoArgs(
+      'in.mp4',
+      { ...DEFAULT_SETTINGS, outputType: 'video', videoEncoder: 'ffv1', videoContainer: 'mkv', videoAudio: 'none' },
+      'output',
+      0,
+      [],
+      undefined,
+      { rotate: 45, crop: { x: 0, y: 0, w: 1, h: 1 }, width: 1280, height: 720 },
+    ).ffmpegArgs;
+    expect(args[args.indexOf('-vf') + 1]).toBe('rotate=0.7854:ow=rotw(0.7854):oh=roth(0.7854):fillcolor=black');
+  });
+
+  it('trims audio and keep-video conversions with -ss before -i and -t after -i', () => {
+    expect(createFFmpegArgs('song.wav', 'MP3', DEFAULT_SETTINGS, 'clip', 0, { start: 10.5, end: 25 }).ffmpegArgs)
+      .toEqual(['-ss', '10.5', '-i', 'song.wav', '-t', '14.5', '-map', '0:a:0', '-c:a', 'libmp3lame', '-b:a', '192k', ...STEREO_AT_MOST, 'clip.mp3']);
+    expect(createFFmpegArgs('movie.mkv', 'FLAC', { ...DEFAULT_SETTINGS, isKeepVideo: true }, 'clip', 0, { start: 3, end: 8 }).ffmpegArgs.slice(0, 8))
+      .toEqual(['-fflags', '+genpts', '-ss', '3', '-i', 'movie.mkv', '-t', '5']);
+  });
 });
