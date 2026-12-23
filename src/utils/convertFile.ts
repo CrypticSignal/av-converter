@@ -1,10 +1,11 @@
 import type { FFFSType, FFmpeg } from '@ffmpeg/ffmpeg';
-import { toBlobURL } from '@ffmpeg/util';
-// Both cores are bundled by Vite as content-hashed assets, so browsers can cache them for good.
-// They're built from ffmpeg.wasm's source (see vendor/ffmpeg-core/README.md) with AV1 encoders
-// (libaom and SVT-AV1) added.
+// All three cores are bundled by Vite as content-hashed same-origin assets so browsers can
+// stream-compile them and cache the compiled WebAssembly code across visits. They're built
+// from ffmpeg.wasm's source (see vendor/ffmpeg-core/README.md) with AV1 encoders added.
 import singleThreadCoreURL from '../../vendor/ffmpeg-core/st/ffmpeg-core.js?url';
 import singleThreadWasmURL from '../../vendor/ffmpeg-core/st/ffmpeg-core.wasm?url';
+import jspiCoreURL from '../../vendor/ffmpeg-core/jspi/ffmpeg-core-jspi.js?url';
+import jspiWasmURL from '../../vendor/ffmpeg-core/jspi/ffmpeg-core-jspi.wasm?url';
 import multiThreadCoreURL from '../../vendor/ffmpeg-core/mt/ffmpeg-core.js?url';
 import multiThreadWasmURL from '../../vendor/ffmpeg-core/mt/ffmpeg-core.wasm?url';
 // Our own copy of ffmpeg.wasm's worker, which can also keep a file on disk (see ffmpegWorker.ts).
@@ -15,6 +16,8 @@ import { downloadFile } from './downloadFile';
 import { DISK_FS, type DiskMountOptions } from './diskFileSystem';
 import { mimeTypeFor } from './mimeType';
 import { discardOutput, prepareOutputFolder, storedOutput } from './outputStorage';
+
+type CoreKind = 'mt' | 'jspi' | 'st';
 
 const loads = new WeakMap<FFmpeg, Promise<void>>();
 /** Instances whose load has succeeded (their promise in `loads` has resolved). */
@@ -33,11 +36,19 @@ const OUT_OF_MEMORY = /out of memory|allocation failed|Cannot enlarge memory|Abo
 // How FFmpeg reports that a write failed for lack of space: the site's storage allowance ran out
 // while the converted file was being written to disk (see diskFileSystem.ts).
 const STORAGE_FULL = /No space left on device/i;
+// Errors caused by network / asset fetch failures rather than a core failing to initialize.
+const FETCH_FAILURE = /failed to fetch|networkerror|load failed|dynamically imported module|http error|404|502|503/i;
 /**
  * What to try after running out of memory. The converted file is only held in memory where the
  * browser can't keep it on disk (see outputStorage.ts), but FFmpeg itself can also run out.
  */
 export const OUT_OF_MEMORY_ADVICE = 'Try converting a shorter part of the file (e.g. in manual mode, -t 600 converts the first 10 minutes), or closing other tabs.';
+
+/**
+ * How long to wait for cooperative AbortSignal cancellation before falling back to terminating
+ * the worker. Cooperative abort keeps the ~30-39 MB core loaded for the next conversion.
+ */
+export const ABORT_GRACE_MS = 2_000;
 
 /**
  * Wait for an answer from FFmpeg's worker, but give up after a while. When the worker runs
@@ -61,63 +72,91 @@ const withTimeout = async <T>(ffmpeg: FFmpeg, request: Promise<T>): Promise<T> =
   }
 };
 
-/** Set once the multi-threaded core fails to load. From then on, this page uses the single-threaded one. */
+/** Set once the multi-threaded core fails to load. From then on, this page skips it. */
 let threadsFailed = false;
-/** Instances moved to the single-threaded core after running out of memory with threads. */
+/** Set once the JSPI single-threaded core fails to load. From then on, this page falls back to Asyncify ST. */
+let jspiFailed = false;
+/** Instances moved off the multi-threaded core after running out of memory or stalling with threads. */
 const singleThreaded = new WeakSet<FFmpeg>();
-/** Whether each loaded instance runs the multi-threaded core. */
-const loadedWithThreads = new WeakMap<FFmpeg, boolean>();
+/** Which core each loaded instance is running. */
+const loadedCore = new WeakMap<FFmpeg, CoreKind>();
 
 /**
  * The multi-threaded core needs SharedArrayBuffer, which browsers only provide on
  * cross-origin isolated pages (served with COOP and COEP headers). Elsewhere, such as
- * some embedded browsers or behind a proxy that strips the headers, use the slower
- * single-threaded core instead of failing. It's also used once the multi-threaded core
- * has failed to load, e.g. when the browser can't spare the 1 GB of memory it reserves.
+ * some embedded browsers or behind a proxy that strips the headers, use a single-threaded
+ * core (JSPI when supported, else Asyncify) instead of failing. It's also skipped once the
+ * multi-threaded core has failed to load, e.g. when the browser can't spare the 1 GB of
+ * memory it reserves.
  */
 export const canUseThreads = (): boolean =>
   !threadsFailed && globalThis.crossOriginIsolated === true && typeof SharedArrayBuffer !== 'undefined';
 
+/**
+ * Whether this browser supports WebAssembly JSPI (`WebAssembly.Suspending`), which lets the
+ * single-threaded core suspend without Asyncify (~22% smaller and faster, no COOP/COEP needed).
+ */
+export const canUseJspi = (): boolean =>
+  !jspiFailed && typeof (globalThis.WebAssembly as { Suspending?: unknown } | undefined)?.Suspending === 'function';
+
 /** Whether this instance runs the multi-threaded core. False until it has loaded. */
-export const usesThreads = (ffmpeg: FFmpeg): boolean => loadedWithThreads.get(ffmpeg) === true;
+export const usesThreads = (ffmpeg: FFmpeg): boolean => loadedCore.get(ffmpeg) === 'mt';
 
-const coreFiles = (threads: boolean): [url: string, type: string][] => threads
-  ? [
-      [multiThreadCoreURL, 'text/javascript'],
-      [multiThreadWasmURL, 'application/wasm'],
-    ]
-  : [
-      [singleThreadCoreURL, 'text/javascript'],
-      [singleThreadWasmURL, 'application/wasm'],
-    ];
+/** Which core this instance is running ('mt', 'jspi', or 'st'), or undefined until loaded. */
+export const loadedCoreKind = (ffmpeg: FFmpeg): CoreKind | undefined => loadedCore.get(ffmpeg);
 
-/** The core's files were fetched, but the core failed to start. */
+const coreFiles = (kind: CoreKind): { coreURL: string; wasmURL: string } => {
+  if (kind === 'mt') return { coreURL: multiThreadCoreURL, wasmURL: multiThreadWasmURL };
+  if (kind === 'jspi') return { coreURL: jspiCoreURL, wasmURL: jspiWasmURL };
+  return { coreURL: singleThreadCoreURL, wasmURL: singleThreadWasmURL };
+};
+
+/** Turn a root-relative Vite asset path into an absolute same-origin URL for the worker. */
+const resolveAssetURL = (url: string): string => {
+  if (typeof location !== 'undefined' && location.href) {
+    try {
+      return new URL(url, location.href).href;
+    } catch {
+      return url;
+    }
+  }
+  return url;
+};
+
+/** The core failed to start (as opposed to a transient network/download failure). */
 class CoreStartError extends Error {
   constructor(cause: unknown) {
     super(cause instanceof Error ? cause.message : String(cause), { cause });
   }
 }
 
-/** Fetch a core's files as blob URLs and start it. Failing to start throws a CoreStartError. */
-const loadCore = async (ffmpeg: FFmpeg, threads: boolean, isActive: () => boolean) => {
-  const urls: string[] = [];
+const isFetchError = (error: unknown): boolean =>
+  FETCH_FAILURE.test(error instanceof Error ? error.message : String(error));
+
+/** Start a same-origin core directly so WebAssembly.instantiateStreaming and browser code caching work. */
+const loadCore = async (ffmpeg: FFmpeg, kind: CoreKind, isActive: () => boolean) => {
+  if (!isActive()) throw new Error('Page unmounted');
+  const { coreURL, wasmURL } = coreFiles(kind);
   try {
-    // Create sequentially so even a partial failure releases every created URL.
-    for (const [url, type] of coreFiles(threads)) {
-      if (!isActive()) throw new Error('Page unmounted');
-      urls.push(await toBlobURL(url, type));
-    }
-    if (!isActive()) throw new Error('Page unmounted');
-    const [coreURL, wasmURL] = urls;
-    try {
-      await ffmpeg.load({ classWorkerURL: ffmpegWorkerURL, coreURL, wasmURL });
-    } catch (error) {
-      throw new CoreStartError(error);
-    }
-    loadedWithThreads.set(ffmpeg, threads);
-  } finally {
-    urls.forEach(url => URL.revokeObjectURL(url));
+    await ffmpeg.load({
+      classWorkerURL: ffmpegWorkerURL,
+      coreURL: resolveAssetURL(coreURL),
+      wasmURL: resolveAssetURL(wasmURL),
+    });
+  } catch (error) {
+    if (isFetchError(error)) throw error;
+    throw new CoreStartError(error);
   }
+  loadedCore.set(ffmpeg, kind);
+};
+
+/** Ordered cores to try for `ffmpeg`: MT (when allowed) → JSPI (when supported) → Asyncify ST. */
+const candidateCores = (ffmpeg: FFmpeg): CoreKind[] => {
+  const candidates: CoreKind[] = [];
+  if (canUseThreads() && !singleThreaded.has(ffmpeg)) candidates.push('mt');
+  if (canUseJspi()) candidates.push('jspi');
+  candidates.push('st');
+  return candidates;
 };
 
 export const loadFFmpeg = (ffmpeg: FFmpeg, isActive = () => true): Promise<void> => {
@@ -127,19 +166,27 @@ export const loadFFmpeg = (ffmpeg: FFmpeg, isActive = () => true): Promise<void>
   if (existing && (ffmpeg.loaded || !finishedLoads.has(ffmpeg))) return existing;
   finishedLoads.delete(ffmpeg);
   const load = (async () => {
-    const threads = canUseThreads() && !singleThreaded.has(ffmpeg);
-    try {
-      await loadCore(ffmpeg, threads, isActive);
-    } catch (error) {
-      // Only a core that failed to start is the threads' fault, not a failed download or a
-      // cancelled load (terminating the worker also fails the load, but isActive is then false).
-      if (!threads || !(error instanceof CoreStartError) || !isActive()) throw error;
-      // The multi-threaded core reserves 1 GB of memory and starts 64 threads up front,
-      // which some browsers and devices refuse. The single-threaded core needs far less.
-      console.warn('The multi-threaded FFmpeg core failed to load, so the single-threaded one is used.', error);
-      threadsFailed = true;
-      ffmpeg.terminate(); // Discard the failed worker; the next load starts a new one.
-      await loadCore(ffmpeg, false, isActive);
+    const candidates = candidateCores(ffmpeg);
+    for (let i = 0; i < candidates.length; i++) {
+      const kind = candidates[i];
+      try {
+        await loadCore(ffmpeg, kind, isActive);
+        break;
+      } catch (error) {
+        const hasFallback = i < candidates.length - 1;
+        // Only fall back when the core itself failed to start, not on a network error or cancel.
+        if (!hasFallback || !(error instanceof CoreStartError) || !isActive()) throw error;
+        if (kind === 'mt') {
+          // The multi-threaded core reserves 1 GB of memory and starts 64 threads up front,
+          // which some browsers and devices refuse. Single-threaded cores need far less.
+          console.warn('The multi-threaded FFmpeg core failed to load, falling back to single-threaded.', error);
+          threadsFailed = true;
+        } else if (kind === 'jspi') {
+          console.warn('The JSPI FFmpeg core failed to load, falling back to the Asyncify core.', error);
+          jspiFailed = true;
+        }
+        ffmpeg.terminate(); // Discard the failed worker; the next load starts a new one.
+      }
     }
     finishedLoads.add(ffmpeg);
   })();
@@ -150,9 +197,9 @@ export const loadFFmpeg = (ffmpeg: FFmpeg, isActive = () => true): Promise<void>
 };
 
 /**
- * Restart an instance on the single-threaded core, which it then keeps. The single-threaded
- * core starts with far less memory (32 MB vs 1 GB) and has no threads to hang or exhaust the
- * thread pool.
+ * Restart an instance on a single-threaded core (JSPI when supported, else Asyncify ST), which
+ * it then keeps. Single-threaded cores start with far less memory (32 MB vs 1 GB) and have no
+ * threads to hang or exhaust the thread pool.
  */
 const switchToSingleThread = (ffmpeg: FFmpeg, isActive: () => boolean) => {
   singleThreaded.add(ffmpeg);
@@ -171,6 +218,8 @@ export interface ConversionJob {
   knownTimeline: boolean;
   /** The output's length in seconds when it isn't the input's (e.g. when trimmed). */
   outputDuration?: number;
+  /** Optional AbortSignal for cooperative cancellation without terminating the worker. */
+  signal?: AbortSignal;
   /** Turns false once the job is cancelled or the page unmounts; nothing is reported after that. */
   isActive: () => boolean;
   onAlert: (severity: AlertSeverity, message: string) => void;
@@ -243,12 +292,12 @@ export const convertFile = async (ffmpeg: FFmpeg, job: ConversionJob) => {
  * retryReason Why this is another attempt, if it is.
  */
 const convertOnce = async (ffmpeg: FFmpeg, job: ConversionJob, onDisk: boolean, retryReason?: RetryReason): Promise<RetryReason | void> => {
-  // Whether this attempt moves to the single-threaded core because threads failed.
+  // Whether this attempt moves to a single-threaded core because threads failed.
   const withoutThreads = retryReason === 'crashed' || retryReason === 'stalled';
-  const { file, ffmpegArgs, outputFilename, knownTimeline, outputDuration, isActive, onAlert, onStatus, onLog, onOutput } = job;
+  const { file, ffmpegArgs, outputFilename, knownTimeline, outputDuration, signal, isActive, onAlert, onStatus, onLog, onOutput } = job;
   const inputFilename = file.name;
   let retry: RetryReason | undefined;
-  // Whether the multi-threaded core failed to start just now, so the single-threaded one is used.
+  // Whether the multi-threaded core failed to start just now, so a single-threaded one is used.
   let fellBack = false;
   /**
    * Whether the core crashed while running the command (e.g. a WebAssembly trap, running out of
@@ -266,11 +315,12 @@ const convertOnce = async (ffmpeg: FFmpeg, job: ConversionJob, onDisk: boolean, 
   let started: number | undefined;
   // FFmpeg's first error line is usually the root cause; later ones are consequences.
   let firstError: string | undefined;
-  const report = (value: OperationProgress) => { if (isActive()) onStatus(value); };
-  const checkActive = () => { if (!isActive()) throw new Error('Page unmounted'); };
+  const stillActive = () => isActive() && !signal?.aborted;
+  const report = (value: OperationProgress) => { if (stillActive()) onStatus(value); };
+  const checkActive = () => { if (!stillActive()) throw new Error('Conversion cancelled'); };
   const handleLog = ({ message }: { message: string }) => {
     lastActivity = Date.now();
-    if (!isActive()) return;
+    if (!stillActive()) return;
     onLog(message);
     if (STORAGE_FULL.test(message)) storageFull = true;
     if (firstError === undefined && message !== 'Conversion failed!' && ERROR_PATTERN.test(message)) {
@@ -284,7 +334,7 @@ const convertOnce = async (ffmpeg: FFmpeg, job: ConversionJob, onDisk: boolean, 
   };
   const handleProgress = ({ time }: { progress: number; time?: number }) => {
     lastActivity = Date.now();
-    if (!isActive() || started === undefined) return;
+    if (!stillActive() || started === undefined) return;
     const elapsed = (performance.now() - started) / 1000;
     const seconds = nonnegative(time) ? time / 1_000_000 : undefined;
     const rate = seconds !== undefined && seconds > 0 && elapsed > 0 ? seconds / elapsed : undefined;
@@ -312,12 +362,12 @@ const convertOnce = async (ffmpeg: FFmpeg, job: ConversionJob, onDisk: boolean, 
         + 'This is slower.');
       onLog(`The multi-threaded core stopped responding for ${STALL_TIMEOUT_MS / 1000} seconds. `
         + 'Retrying with the single-threaded core.');
-      await switchToSingleThread(ffmpeg, isActive);
+      await switchToSingleThread(ffmpeg, stillActive);
     } else if (retryReason === 'crashed') {
       onAlert('warning', 'Multi-threaded FFmpeg crashed, most likely by running out of memory, so trying again '
         + 'without multi-threading. This is slower, but can use more memory.');
       onLog('The multi-threaded core crashed. Retrying with the single-threaded core.');
-      await switchToSingleThread(ffmpeg, isActive);
+      await switchToSingleThread(ffmpeg, stillActive);
     } else {
       if (retryReason === 'storage-full') {
         onLog('The browser\'s storage for this site filled up. Retrying with the converted file held in memory.');
@@ -325,7 +375,7 @@ const convertOnce = async (ffmpeg: FFmpeg, job: ConversionJob, onDisk: boolean, 
       onAlert('info', canUseThreads() ? 'Loading FFmpeg...'
         : 'Loading FFmpeg. This browser does not allow multi-threading here, so conversion will be slower.');
       const expectedThreads = canUseThreads();
-      await loadFFmpeg(ffmpeg, isActive);
+      await loadFFmpeg(ffmpeg, stillActive);
       fellBack = expectedThreads && !usesThreads(ffmpeg);
     }
     checkActive();
@@ -380,11 +430,10 @@ const convertOnce = async (ffmpeg: FFmpeg, job: ConversionJob, onDisk: boolean, 
       ffmpeg.terminate(); // Makes the exec below fail.
     }, 1000) : undefined;
     try {
-      exitCode = await ffmpeg.exec(args);
+      exitCode = await ffmpeg.exec(args, -1, signal ? { signal } : undefined);
     } catch (error) {
-      // FFmpeg reports its own errors as an exit code, so a throw means the core itself crashed
-      // (or the watchdog stopped it).
-      execCrashed = true;
+      // Cooperative abort via AbortSignal is a normal cancel, not a core crash.
+      if (!signal?.aborted) execCrashed = true;
       throw error;
     } finally {
       clearInterval(watchdog);
@@ -451,7 +500,7 @@ const convertOnce = async (ffmpeg: FFmpeg, job: ConversionJob, onDisk: boolean, 
     onAlert('success', 'Done! The converted file should have started downloading.');
     report({ stage: 'Conversion complete' });
   } catch (error) {
-    if (isActive()) {
+    if (stillActive()) {
       console.error(error);
       // @ffmpeg/ffmpeg 0.13 rejects with Error objects; keep string handling as a fallback.
       const message = error instanceof Error ? error.message : typeof error === 'string' ? error : undefined;
@@ -473,13 +522,14 @@ const convertOnce = async (ffmpeg: FFmpeg, job: ConversionJob, onDisk: boolean, 
   } finally {
     ffmpeg.off('log', handleLog);
     ffmpeg.off('progress', handleProgress);
-    // Best effort: missing files and a terminated worker are expected here.
-    if (filesTouched && isActive()) await ffmpeg.deleteFile(outputFilename).catch(() => {});
-    if (inputMounted && isActive()) await ffmpeg.unmount(INPUT_DIR).catch(() => {});
+    // Clean up FFmpeg's mounted folders whenever the worker is still alive (including after a
+    // cooperative AbortSignal cancellation), so the core stays reusable without leaks.
+    const canCleanWorker = ffmpeg.loaded;
+    if (filesTouched && canCleanWorker) await ffmpeg.deleteFile(outputFilename).catch(() => {});
+    if (inputMounted && canCleanWorker) await ffmpeg.unmount(INPUT_DIR).catch(() => {});
     // Close the file on disk, if it's still open in the worker.
-    if (outputMounted && isActive()) await ffmpeg.unmount(OUTPUT_DIR).catch(() => {});
-    // A failed or cancelled conversion's file is of no use: free the space now. This also runs
-    // after a cancel (isActive is false then), when the stopped worker has let go of the file.
+    if (outputMounted && canCleanWorker) await ffmpeg.unmount(OUTPUT_DIR).catch(() => {});
+    // A failed or cancelled conversion's file is of no use: free the space now.
     if (outputFolder) void discardOutput(outputFolder);
   }
   return retry;

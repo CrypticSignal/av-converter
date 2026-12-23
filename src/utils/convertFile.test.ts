@@ -3,9 +3,6 @@ import type { FFmpeg } from '@ffmpeg/ffmpeg';
 import { downloadFile } from './downloadFile';
 import { discardOutput, prepareOutputFolder, storedOutput } from './outputStorage';
 
-// Fetching a core returns its own URL, so a test can tell which core was loaded.
-const toBlobURL = vi.fn(async (url: string) => url);
-vi.mock('@ffmpeg/util', () => ({ toBlobURL: (url: string) => toBlobURL(url) }));
 vi.mock('./downloadFile', () => ({ downloadFile: vi.fn() }));
 // The browser's private storage, where converted files are kept on disk. Unavailable unless a
 // test says otherwise (see keepOnDisk), so the converted file is held in memory.
@@ -15,20 +12,35 @@ vi.mock('./outputStorage', () => ({
   discardOutput: vi.fn(async () => {}),
 }));
 
-type Core = 'mt' | 'st';
-const coreOf = (coreURL: string): Core => (/\/mt\//.test(coreURL) ? 'mt' : 'st');
+type Core = 'mt' | 'jspi' | 'st';
+const coreOf = (coreURL: string): Core =>
+  /\/mt\//.test(coreURL) ? 'mt' : /\/jspi\//.test(coreURL) ? 'jspi' : 'st';
+
+/** Stub WebAssembly.Suspending on or off to simulate JSPI browser support. */
+const stubJspi = (supported: boolean) => {
+  vi.stubGlobal('WebAssembly', supported
+    ? { ...WebAssembly, Suspending: function Suspending() {} }
+    : { ...WebAssembly, Suspending: undefined });
+};
 
 /** Just enough of FFmpeg for loadFFmpeg and convertFile, recording which cores it loaded. */
 class FakeFFmpeg {
   loaded = false;
   core?: Core;
   loads: Core[] = [];
+  loadedURLs: { coreURL: string; wasmURL: string }[] = [];
   terminations = 0;
   constructor(private behaviour: {
     failToStart?: Core[];
-    exec?: (core: Core) => Promise<number>;
+    failFetchOnce?: boolean;
+    exec?: (core: Core, options?: { signal?: AbortSignal }) => Promise<number>;
   } = {}) {}
-  load = async ({ coreURL }: { coreURL: string }) => {
+  load = async ({ coreURL, wasmURL }: { coreURL: string; wasmURL: string }) => {
+    this.loadedURLs.push({ coreURL, wasmURL });
+    if (this.behaviour.failFetchOnce) {
+      this.behaviour.failFetchOnce = false;
+      throw new Error('Failed to fetch');
+    }
     const core = coreOf(coreURL);
     this.loads.push(core);
     if (this.behaviour.failToStart?.includes(core)) throw new Error(`${core} core failed to start`);
@@ -72,9 +84,9 @@ class FakeFFmpeg {
     this.unmounts.push(mountPoint);
     return true;
   };
-  exec = async (args: string[]) => {
+  exec = async (args: string[], _timeout?: number, options?: { signal?: AbortSignal }) => {
     this.execs.push(args);
-    return this.behaviour.exec ? this.behaviour.exec(this.core!) : 0;
+    return this.behaviour.exec ? this.behaviour.exec(this.core!, options) : 0;
   };
   /** The converted file's bytes, when it's held in FFmpeg's memory. */
   readFile = vi.fn(async () => new Uint8Array([1, 2, 3]));
@@ -97,7 +109,7 @@ const importFresh = async () => {
 
 beforeEach(() => {
   vi.stubGlobal('crossOriginIsolated', true);
-  toBlobURL.mockClear();
+  stubJspi(false);
   vi.mocked(downloadFile).mockClear();
   vi.mocked(discardOutput).mockClear();
   vi.mocked(storedOutput).mockReset();
@@ -111,22 +123,66 @@ afterEach(() => {
 });
 
 describe('loadFFmpeg', () => {
-  it('uses the multi-threaded core on a cross-origin isolated page', async () => {
-    const { loadFFmpeg, usesThreads, canUseThreads } = await importFresh();
+  it('uses the multi-threaded core directly via same-origin URLs on a cross-origin isolated page', async () => {
+    const { loadFFmpeg, usesThreads, canUseThreads, loadedCoreKind } = await importFresh();
     const ffmpeg = new FakeFFmpeg();
     await loadFFmpeg(asFFmpeg(ffmpeg));
     expect(ffmpeg.loads).toEqual(['mt']);
+    expect(ffmpeg.loadedURLs[0].coreURL).not.toMatch(/^blob:/);
+    expect(ffmpeg.loadedURLs[0].wasmURL).not.toMatch(/^blob:/);
     expect(usesThreads(asFFmpeg(ffmpeg))).toBe(true);
+    expect(loadedCoreKind(asFFmpeg(ffmpeg))).toBe('mt');
     expect(canUseThreads()).toBe(true);
   });
 
-  it('uses the single-threaded core without cross-origin isolation', async () => {
+  it('uses the JSPI single-threaded core without cross-origin isolation when supported', async () => {
     vi.stubGlobal('crossOriginIsolated', false);
-    const { loadFFmpeg, usesThreads } = await importFresh();
+    stubJspi(true);
+    const { loadFFmpeg, usesThreads, canUseJspi, loadedCoreKind } = await importFresh();
+    const ffmpeg = new FakeFFmpeg();
+    await loadFFmpeg(asFFmpeg(ffmpeg));
+    expect(canUseJspi()).toBe(true);
+    expect(ffmpeg.loads).toEqual(['jspi']);
+    expect(usesThreads(asFFmpeg(ffmpeg))).toBe(false);
+    expect(loadedCoreKind(asFFmpeg(ffmpeg))).toBe('jspi');
+  });
+
+  it('uses the Asyncify single-threaded core without cross-origin isolation or JSPI', async () => {
+    vi.stubGlobal('crossOriginIsolated', false);
+    const { loadFFmpeg, usesThreads, loadedCoreKind } = await importFresh();
     const ffmpeg = new FakeFFmpeg();
     await loadFFmpeg(asFFmpeg(ffmpeg));
     expect(ffmpeg.loads).toEqual(['st']);
     expect(usesThreads(asFFmpeg(ffmpeg))).toBe(false);
+    expect(loadedCoreKind(asFFmpeg(ffmpeg))).toBe('st');
+  });
+
+  it('falls back MT → JSPI → ST when earlier cores fail to start', async () => {
+    stubJspi(true);
+    const { loadFFmpeg, usesThreads, canUseThreads, canUseJspi, loadedCoreKind } = await importFresh();
+    const ffmpeg = new FakeFFmpeg({ failToStart: ['mt', 'jspi'] });
+    await loadFFmpeg(asFFmpeg(ffmpeg));
+    expect(ffmpeg.loads).toEqual(['mt', 'jspi', 'st']);
+    expect(ffmpeg.terminations).toBe(2);
+    expect(usesThreads(asFFmpeg(ffmpeg))).toBe(false);
+    expect(loadedCoreKind(asFFmpeg(ffmpeg))).toBe('st');
+    expect(canUseThreads()).toBe(false);
+    expect(canUseJspi()).toBe(false);
+    const next = new FakeFFmpeg();
+    await loadFFmpeg(asFFmpeg(next));
+    expect(next.loads).toEqual(['st']);
+  });
+
+  it('falls back from MT to JSPI when MT fails to start and JSPI is supported', async () => {
+    stubJspi(true);
+    const { loadFFmpeg, usesThreads, canUseThreads, loadedCoreKind } = await importFresh();
+    const ffmpeg = new FakeFFmpeg({ failToStart: ['mt'] });
+    await loadFFmpeg(asFFmpeg(ffmpeg));
+    expect(ffmpeg.loads).toEqual(['mt', 'jspi']);
+    expect(ffmpeg.terminations).toBe(1);
+    expect(usesThreads(asFFmpeg(ffmpeg))).toBe(false);
+    expect(loadedCoreKind(asFFmpeg(ffmpeg))).toBe('jspi');
+    expect(canUseThreads()).toBe(false);
   });
 
   it('falls back to the single-threaded core when the multi-threaded one fails to start, from then on', async () => {
@@ -145,8 +201,7 @@ describe('loadFFmpeg', () => {
 
   it('does not blame threads for a failed download', async () => {
     const { loadFFmpeg, canUseThreads } = await importFresh();
-    toBlobURL.mockRejectedValueOnce(new Error('Failed to fetch'));
-    const ffmpeg = new FakeFFmpeg();
+    const ffmpeg = new FakeFFmpeg({ failFetchOnce: true });
     await expect(loadFFmpeg(asFFmpeg(ffmpeg))).rejects.toThrow('Failed to fetch');
     expect(ffmpeg.loads).toEqual([]);
     expect(canUseThreads()).toBe(true);
@@ -185,7 +240,7 @@ describe('loadFFmpeg', () => {
 });
 
 describe('convertFile', () => {
-  const run = async (ffmpeg: FakeFFmpeg) => {
+  const run = async (ffmpeg: FakeFFmpeg, signal?: AbortSignal) => {
     const { convertFile } = await importFresh();
     const alerts: [string, string][] = [];
     const statuses: string[] = [];
@@ -195,7 +250,8 @@ describe('convertFile', () => {
       ffmpegArgs: ['-i', 'in.wav', 'out.mp3'],
       outputFilename: 'out.mp3',
       knownTimeline: true,
-      isActive: () => true,
+      signal,
+      isActive: () => !signal?.aborted,
       onAlert: (severity, message) => alerts.push([severity, message]),
       onStatus: ({ stage }) => statuses.push(stage),
       onLog: () => {},
@@ -410,5 +466,29 @@ describe('convertFile', () => {
     const { alerts } = await run(ffmpeg);
     expect(ffmpeg.loads).toEqual(['mt']);
     expect(alerts.at(-1)).toEqual(['error', expect.stringMatching(/exited with code 1/)]);
+  });
+
+  it('cancels cooperatively via AbortSignal without terminating the worker or retrying single-threaded', async () => {
+    keepOnDisk();
+    const controller = new AbortController();
+    const ffmpeg = new FakeFFmpeg({
+      exec: (_core, options) => new Promise((_resolve, reject) => {
+        options?.signal?.addEventListener('abort', () => {
+          reject(new DOMException('The operation was aborted.', 'AbortError'));
+        });
+        controller.abort();
+      }),
+    });
+    const { alerts, statuses, onOutput } = await run(ffmpeg, controller.signal);
+    expect(ffmpeg.loads).toEqual(['mt']);
+    expect(ffmpeg.terminations).toBe(0);
+    expect(ffmpeg.loaded).toBe(true);
+    // Worker stayed alive, so both mounts were cleanly released and the partial OPFS folder discarded.
+    expect(ffmpeg.unmounts).toContain('/input');
+    expect(ffmpeg.unmounts).toContain('/output');
+    expect(discardOutput).toHaveBeenCalledWith(FOLDER);
+    expect(onOutput).not.toHaveBeenCalled();
+    expect(statuses).not.toContain('Conversion failed');
+    expect(alerts.some(([severity]) => severity === 'error')).toBe(false);
   });
 });

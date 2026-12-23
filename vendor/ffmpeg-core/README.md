@@ -1,8 +1,10 @@
 # FFmpeg WebAssembly cores
 
-`st/` (single-threaded) and `mt/` (multi-threaded) hold the FFmpeg WebAssembly cores the converter
-loads, in place of the `@ffmpeg/core` and `@ffmpeg/core-mt` npm packages. `src/utils/convertFile.ts`
-imports them, and Vite bundles them as content-hashed assets.
+`st/` (single-threaded Asyncify), `jspi/` (single-threaded JSPI), and `mt/` (multi-threaded) hold
+the FFmpeg WebAssembly cores the converter loads, in place of the `@ffmpeg/core` and `@ffmpeg/core-mt`
+npm packages. `src/utils/convertFile.ts` imports them, and Vite bundles them as content-hashed assets.
+The converter selects cores in priority order: `mt` → `jspi` (when `WebAssembly.Suspending` is
+available) → `st`.
 
 ## Why they're built from source
 
@@ -10,8 +12,8 @@ imports them, and Vite bundles them as content-hashed assets.
 Emscripten 6 (`6.0.10`), and now include both the 5 MB stack fix for libopus and `dav1d` 1.5.4 for
 AV1 decoding. However, they still do not include an AV1 encoder.
 
-These files are upstream's own production builds (`make prd` and `make prd-mt`) of ffmpeg.wasm
-[`v0.13.0`](https://github.com/ffmpegwasm/ffmpeg.wasm/releases/tag/v0.13.0) (commit
+These files are upstream's own production builds (`make prd`, `make prd-jspi`, and `make prd-mt`) of
+ffmpeg.wasm [`v0.13.0`](https://github.com/ffmpegwasm/ffmpeg.wasm/releases/tag/v0.13.0) (commit
 [`446408e`](https://github.com/ffmpegwasm/ffmpeg.wasm/commit/446408e72652486ca7f759ee777440e93cc81d40),
 December 2026), with the patches in `patches/` applied (see below). Only the ES module files are
 kept, as that's all the app uses (0.13 no longer produces a separate `ffmpeg-core.worker.js`). The
@@ -63,8 +65,8 @@ builds `dav1d` 1.5.4 to decode AV1).
 A line-by-line walkthrough of the patches, and of how they apply, is in
 [`patches/README.md`](patches/README.md).
 
-The built cores are 38.5 MB (single-threaded, ~13.0 MB gzipped) and 39.4 MB (multi-threaded,
-~12.8 MB gzipped).
+The built cores are 38.5 MB (single-threaded Asyncify, ~13.3 MB gzipped), 31.3 MB (single-threaded
+JSPI, ~11.1 MB gzipped), and 39.4 MB (multi-threaded, ~13.1 MB gzipped).
 
 ## Rebuilding
 
