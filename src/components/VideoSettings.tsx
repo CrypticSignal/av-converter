@@ -7,7 +7,8 @@ import React, { useEffect, useRef } from 'react';
 import type { FormatSettings, SetSetting } from '../formats';
 import { videoHasAudio } from '../utils/createFFmpegArgs';
 import {
-  CONTAINERS, VIDEO_AUDIO_FORMATS, VIDEO_ENCODERS, type Container, containerHoldsAudio, videoAudioEncodingOf, videoContainerOf, videoEncoderOf,
+  CONTAINERS, VIDEO_AUDIO_FORMATS, VIDEO_ENCODERS, type Container, containerHoldsAudio, defaultVideoAudioOf,
+  usesOriginalContainer, videoAudioEncodingOf, videoContainerOf, videoEncoderOf,
 } from '../videoEncoders';
 import ChoiceGroup from './ChoiceGroup';
 import DownmixControl from './DownmixControl';
@@ -46,21 +47,24 @@ const HEIGHT_OPTIONS = withPresets(['2160', '1440', '1080', '720', '576', '480',
 const VIDEO_ENCODER_OPTIONS = Object.entries(VIDEO_ENCODERS).map(([value, { label, group }]) => [value, label, group] as const);
 
 /**
- * Picking a container sets the audio to its default: not re-encoded for MKV and NUT, which
- * hold almost any audio format, else re-encoded. A choice to remove the audio is kept.
- * Switching the output type to Video counts as picking its container. It isn't called on the
- * first render, so settings restored from the last visit aren't overwritten by defaults.
+ * Picking a container sets the audio to its default: not re-encoded when keeping the input's
+ * original container (unless it forbids audio copy) or for MKV and NUT, which hold almost any
+ * audio format, else re-encoded. A choice to remove the audio is kept. Switching the output type
+ * to Video counts as picking its container. It isn't called on the first render, so settings
+ * restored from the last visit aren't overwritten by defaults.
  */
 export const useVideoAudioDefault = (settings: FormatSettings, set: SetSetting, originalContainer?: Container) => {
   const isVideo = settings.outputType === 'video';
   const container = videoContainerOf(settings, originalContainer);
-  const value = isVideo ? container : '';
+  const isOriginal = usesOriginalContainer(settings, originalContainer);
+  const defaultAudio = defaultVideoAudioOf(settings, originalContainer);
+  const value = isVideo ? (isOriginal ? `original:${container}` : container) : '';
   const previous = useRef(value);
   useEffect(() => {
     if (previous.current === value) return;
     previous.current = value;
-    if (isVideo && settings.videoAudio !== 'none') set('videoAudio', CONTAINERS[container].defaultAudio ?? 'encode');
-  }, [value, isVideo, container, settings.videoAudio, set]);
+    if (isVideo && settings.videoAudio !== 'none') set('videoAudio', defaultAudio);
+  }, [value, isVideo, defaultAudio, settings.videoAudio, set]);
 };
 
 /** The "Video encoder" and "Container" dropdowns, in the "Pick a format" step. */
@@ -68,7 +72,7 @@ export const VideoFormatPicker = ({ settings, set, originalContainer }: Props) =
   const encoderName = videoEncoderOf(settings);
   const containers = VIDEO_ENCODERS[encoderName].containers;
   const canUseOriginal = Boolean(originalContainer && containers.includes(originalContainer));
-  const containerValue = settings.videoContainer === 'original' && canUseOriginal
+  const containerValue = usesOriginalContainer(settings, originalContainer)
     ? 'original'
     : videoContainerOf(settings, originalContainer);
   return <>
