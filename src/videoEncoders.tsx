@@ -136,6 +136,8 @@ interface VideoEncoder {
   Panel?: (props: { settings: FormatSettings; set: SetSetting }) => React.ReactNode;
   /** Shown under the encoder's settings, e.g. a size it always outputs. */
   note?: string;
+  /** Set when the encoder supports targeting a file size (MB) in place of CRF. */
+  supportsTargetSize?: true;
 }
 
 // ---------------------------------------------------------------------------
@@ -202,10 +204,17 @@ const AVI_ONLY = ['avi'] as const satisfies Container[];
 
 export const VIDEO_ENCODERS: Record<string, VideoEncoder> = {
   // Popular ------------------------------------------------------------------
+  copy: {
+    label: 'Copy video (remux — no re-encoding)',
+    group: 'Popular',
+    containers: ['mp4', 'mkv', 'mov', 'webm', 'avi', 'ts', 'flv', 'nut'],
+    note: 'Copies the video stream unchanged — very fast and lossless. Fails if the chosen container cannot hold the input\'s video codec. Crop, rotate, resize, and frame rate require re-encoding.',
+  },
   libx264: {
     label: 'H.264 / AVC (libx264)',
     group: 'Popular',
     containers: ['mp4', 'mkv', 'mov', 'ts', 'flv', 'avi', 'nut'],
+    supportsTargetSize: true,
     // yuv420p is the only pixel format most players can decode.
     args: s => ['-crf', s.x264Crf, '-preset', s.x264Preset, '-pix_fmt', 'yuv420p'],
     Panel: ({ settings, set }) => <>
@@ -218,6 +227,7 @@ export const VIDEO_ENCODERS: Record<string, VideoEncoder> = {
     label: 'H.265 / HEVC (libx265)',
     group: 'Popular',
     containers: ['mp4', 'mkv', 'mov', 'ts', 'nut'],
+    supportsTargetSize: true,
     // hvc1 is the tag Apple's players need to play HEVC in MP4 or MOV.
     args: s => ['-crf', s.x265Crf, '-preset', s.x265Preset, '-pix_fmt', 'yuv420p', '-tag:v', 'hvc1'],
     // libx265 is only built into the multi-threaded core (it needs threads).
@@ -232,6 +242,7 @@ export const VIDEO_ENCODERS: Record<string, VideoEncoder> = {
     label: 'VP9 (libvpx-vp9)',
     group: 'Popular',
     containers: ['webm', 'mkv', 'mp4', 'nut'],
+    supportsTargetSize: true,
     // -b:v 0 makes the CRF a constant quality rather than a quality with a bitrate cap.
     args: s => ['-crf', s.vpxCrf, '-b:v', '0', '-deadline', 'good', '-cpu-used', s.vpxSpeed, '-row-mt', '1', '-pix_fmt', 'yuv420p'],
     Panel: ({ settings, set }) => <>
@@ -245,6 +256,7 @@ export const VIDEO_ENCODERS: Record<string, VideoEncoder> = {
     label: 'AV1 (libaom)',
     group: 'Popular',
     containers: ['webm', 'mkv', 'mp4'],
+    supportsTargetSize: true,
     note: 'Works with or without multi-threading. AV1 makes smaller files than H.264 or VP9 at the same quality, '
       + 'but takes longer to encode.',
     // The cores' libaom is built for realtime mode only: in WebAssembly its "good" mode took about
@@ -266,6 +278,7 @@ export const VIDEO_ENCODERS: Record<string, VideoEncoder> = {
     label: 'AV1 (SVT-AV1)',
     group: 'Popular',
     containers: ['webm', 'mkv', 'mp4'],
+    supportsTargetSize: true,
     // SVT-AV1 always encodes with threads, so it's only in the multi-threaded core. lp=1 keeps
     // it to the fewest: with more, it starts more threads than the core's fixed pool of web
     // workers and waits forever for one at the first frame.
@@ -283,6 +296,7 @@ export const VIDEO_ENCODERS: Record<string, VideoEncoder> = {
     label: 'VP8 (libvpx)',
     group: 'Popular',
     containers: ['webm', 'mkv', 'avi', 'nut'],
+    supportsTargetSize: true,
     // VP8 needs a bitrate with a CRF; it's then the most the CRF may use.
     args: s => ['-crf', s.vp8Crf, '-b:v', '20M', '-deadline', 'good', '-cpu-used', s.vpxSpeed, '-pix_fmt', 'yuv420p'],
     Panel: ({ settings, set }) => <>

@@ -69,18 +69,131 @@ export interface Trim {
   end: number;
 }
 
+/** Normalized crop rectangle (0..1 relative to the rotated video frame). */
+export interface CropRect {
+  x: number;
+  y: number;
+  w: number;
+  h: number;
+}
+
+/** Additional per-file context and visual edits for a video conversion. */
+export interface VideoEditOptions {
+  crop?: CropRect | null;
+  /** Clockwise rotation angle in degrees (-180..180). */
+  rotate?: number;
+  /** Probed input video dimensions in pixels. */
+  width?: number;
+  height?: number;
+  /** Probed input video frame rate in fps. */
+  fps?: number;
+  /** Probed full input duration in seconds (used for target-size mode when not trimmed). */
+  duration?: number;
+}
+
 /** Seconds as FFmpeg takes them, to the millisecond (e.g. 12.345). */
 const seconds = (value: number) => String(Math.round(value * 1000) / 1000);
 
+const evenFloor = (value: number) => Math.max(2, Math.floor(value / 2) * 2);
+
+/** Frame dimensions after applying `rotate` degrees clockwise. */
+export const rotatedDimensions = (
+  width: number | undefined,
+  height: number | undefined,
+  rotate = 0,
+): { width: number; height: number } | null => {
+  if (!width || !height) return null;
+  const deg = ((Math.round(rotate * 100) / 100) % 360 + 360) % 360;
+  if (deg === 0 || deg === 180) return { width, height };
+  if (deg === 90 || deg === 270) return { width: height, height: width };
+  const rad = (deg * Math.PI) / 180;
+  const cos = Math.abs(Math.cos(rad));
+  const sin = Math.abs(Math.sin(rad));
+  return {
+    width: evenFloor(width * cos + height * sin),
+    height: evenFloor(width * sin + height * cos),
+  };
+};
+
+/** Build the FFmpeg rotation filter for `rotate` degrees clockwise, or null for 0°. */
+export const resolveRotateFilter = (rotate = 0): string | null => {
+  const norm = ((Math.round(rotate * 100) / 100) % 360 + 360) % 360;
+  if (norm === 0) return null;
+  if (norm === 90) return 'transpose=1';
+  if (norm === 180) return 'transpose=2,transpose=2';
+  if (norm === 270) return 'transpose=2';
+  const signed = norm > 180 ? norm - 360 : norm;
+  const rad = ((signed * Math.PI) / 180).toFixed(4);
+  return `rotate=${rad}:ow=rotw(${rad}):oh=roth(${rad}):fillcolor=black`;
+};
+
+/** Build an even-aligned FFmpeg crop filter relative to the rotated input dimensions. */
+export const resolveCropFilter = (
+  crop: CropRect | null | undefined,
+  width: number | undefined,
+  height: number | undefined,
+  rotate = 0,
+): string | null => {
+  if (!crop) return null;
+  const dims = rotatedDimensions(width, height, rotate);
+  if (!dims) return null;
+  const isFullFrame = crop.x <= 0.005 && crop.y <= 0.005 && crop.w >= 0.99 && crop.h >= 0.99;
+  if (isFullFrame) return null;
+  const x = evenFloor(Math.max(0, Math.min(0.98, crop.x)) * dims.width);
+  const y = evenFloor(Math.max(0, Math.min(0.98, crop.y)) * dims.height);
+  const w = evenFloor(Math.min(dims.width - x, Math.max(2, crop.w * dims.width)));
+  const h = evenFloor(Math.min(dims.height - y, Math.max(2, crop.h * dims.height)));
+  return `crop=${w}:${h}:${x}:${y}`;
+};
+
+/** Resolve a width or height dropdown + custom value into an FFmpeg scale expression. */
+const resolveScaleAxis = (value: string, customValue: string, axis: 'iw' | 'ih'): string | undefined => {
+  if (value === 'original') return undefined;
+  const pct = value.match(/^(\d+)%$/);
+  if (pct) {
+    const ratio = Number(pct[1]) / 100;
+    return ratio > 0 && ratio <= 4 ? `trunc(${axis}*${ratio}/2)*2` : undefined;
+  }
+  const raw = value === 'custom' ? customValue.trim() : value;
+  const px = Number(raw);
+  if (!Number.isFinite(px) || px < 2) {
+    if (value === 'custom' && raw !== '') throw new Error(`Enter a valid custom ${axis === 'iw' ? 'width' : 'height'} in pixels (at least 2).`);
+    return undefined;
+  }
+  return String(Math.round(px / 2) * 2);
+};
+
+/** Resolve the FPS dropdown + custom value into a positive numeric FPS, or undefined for original. */
+export const resolveVideoFps = (settings: FormatSettings, probedFps?: number): number | undefined => {
+  if (settings.videoFps === 'original') return undefined;
+  const pct = settings.videoFps.match(/^(\d+)%$/);
+  if (pct) {
+    if (!probedFps || probedFps <= 0) return undefined;
+    return Math.round(probedFps * (Number(pct[1]) / 100) * 100) / 100;
+  }
+  const raw = settings.videoFps === 'custom' ? settings.videoFpsCustom.trim() : settings.videoFps;
+  const fps = Number(raw);
+  if (!Number.isFinite(fps) || fps <= 0 || fps > 240) {
+    if (settings.videoFps === 'custom' && raw !== '') throw new Error('Enter a valid custom frame rate between 1 and 240 fps.');
+    return undefined;
+  }
+  return fps;
+};
+
 /**
- * The filters for the frame rate and size options. With only a width or a height, the other
- * follows the aspect ratio (-2 rounds it to an even number, which most encoders need).
+ * The video filters for rotation, crop, frame rate, and scale.
+ * With only a width or a height set, the other follows the aspect ratio (-2 rounds it to even).
  */
-export const frameFilters = (settings: FormatSettings): string[] => {
+export const frameFilters = (settings: FormatSettings, edits?: VideoEditOptions): string[] => {
   const filters: string[] = [];
-  if (settings.videoFps !== 'original') filters.push(`fps=${settings.videoFps}`);
-  const width = settings.videoWidth === 'original' ? undefined : settings.videoWidth;
-  const height = settings.videoHeight === 'original' ? undefined : settings.videoHeight;
+  const rotate = resolveRotateFilter(edits?.rotate);
+  if (rotate) filters.push(rotate);
+  const crop = resolveCropFilter(edits?.crop, edits?.width, edits?.height, edits?.rotate);
+  if (crop) filters.push(crop);
+  const fps = resolveVideoFps(settings, edits?.fps);
+  if (fps !== undefined) filters.push(`fps=${fps}`);
+  const width = resolveScaleAxis(settings.videoWidth, settings.videoWidthCustom, 'iw');
+  const height = resolveScaleAxis(settings.videoHeight, settings.videoHeightCustom, 'ih');
   if (width || height) filters.push(`scale=${width ?? -2}:${height ?? -2}`);
   return filters;
 };
@@ -96,9 +209,48 @@ const withFilters = (encoderArgs: string[], filters: string[]): string[] => {
   return encoderArgs.map((arg, i) => (i === vf + 1 ? `${filters.join(',')},${arg}` : arg));
 };
 
+/** Estimate audio bitrate in kbps for target-size video bitrate budgeting. */
+const estimatedAudioKbps = (settings: FormatSettings, container: Container): number => {
+  if (!videoHasAudio(settings)) return 0;
+  if (settings.videoAudio === 'copy' && !CONTAINERS[container].noAudioCopy) return 128;
+  const encoding = videoAudioEncodingOf(settings);
+  if (!encoding) return 0;
+  const bitrateIdx = encoding.args.indexOf('-b:a');
+  if (bitrateIdx !== -1) {
+    const match = encoding.args[bitrateIdx + 1]?.match(/^(\d+)k$/i);
+    if (match) return Number(match[1]);
+  }
+  const codecIdx = encoding.args.indexOf('-c:a');
+  const codec = codecIdx !== -1 ? encoding.args[codecIdx + 1] : '';
+  if (codec.startsWith('pcm_')) return 1411;
+  if (codec === 'flac' || codec === 'alac') return 700;
+  return 160;
+};
+
+/** Replace CRF / default bitrate flags in encoder args with a target-size video bitrate budget. */
+const withTargetSizeArgs = (
+  encoderArgs: string[],
+  targetMb: number,
+  clipDurationSec: number,
+  audioKbps: number,
+): string[] => {
+  // Keep 4% headroom for container/muxing overhead so output stays close to or under targetMb.
+  const totalKbps = Math.floor((targetMb * 8192 * 0.96) / Math.max(clipDurationSec, 1));
+  const videoKbps = Math.max(100, totalKbps - audioKbps);
+  const stripped: string[] = [];
+  for (let i = 0; i < encoderArgs.length; i++) {
+    if (encoderArgs[i] === '-crf' || encoderArgs[i] === '-b:v') {
+      i++;
+      continue;
+    }
+    stripped.push(encoderArgs[i]);
+  }
+  return ['-b:v', `${videoKbps}k`, '-maxrate', `${videoKbps}k`, '-bufsize', `${videoKbps * 2}k`, ...stripped];
+};
+
 /**
- * Build the FFmpeg arguments that re-encode the first video stream of `inputFilename` with the
- * chosen video encoder, saved as `outputName` plus the container's extension. `threadArgs`
+ * Build the FFmpeg arguments that re-encode (or stream-copy) the first video stream of `inputFilename`
+ * with the chosen video encoder, saved as `outputName` plus the container's extension. `threadArgs`
  * go right after the input (see videoThreadArgs in manualCommand.ts). With `trim`, only that
  * part of the input is converted.
  */
@@ -109,6 +261,7 @@ export const createVideoArgs = (
   audioTrack: AudioTrack,
   threadArgs: string[] = [],
   trim?: Trim,
+  edits?: VideoEditOptions,
 ): { ffmpegArgs: string[]; outputFilename: string } => {
   const encoderName = videoEncoderOf(settings);
   const encoder = VIDEO_ENCODERS[encoderName];
@@ -116,13 +269,30 @@ export const createVideoArgs = (
   const container = CONTAINERS[containerName];
   checkAudioTrack(audioTrack, videoAllowsAllAudioTracks(settings));
 
+  const isCopy = encoderName === 'copy';
   // The first video stream. 'V' leaves out cover art, which isn't really video.
   const args = ['-map', '0:V:0'];
   if (videoHasAudio(settings)) {
     // '?' allows inputs without audio.
     args.push('-map', audioTrack === 'all' ? '0:a?' : `0:a:${audioTrack}?`);
   }
-  args.push('-c:v', encoderName, ...withFilters(encoder.args?.(settings) ?? [], frameFilters(settings)));
+
+  let encoderArgs = encoder.args?.(settings) ?? [];
+  if (!isCopy && encoder.supportsTargetSize && settings.videoQualityMode === 'size') {
+    const targetMb = Number(settings.videoTargetMb);
+    if (!Number.isFinite(targetMb) || targetMb <= 0) {
+      throw new Error('Enter a valid target size in MB.');
+    }
+    const clipDuration = trim ? Math.max(trim.end - trim.start, 0.1) : edits?.duration;
+    if (!clipDuration || clipDuration <= 0) {
+      throw new Error('Target size requires knowing the video\'s duration. Wait for file information to load, or switch to Quality (CRF).');
+    }
+    encoderArgs = withTargetSizeArgs(encoderArgs, targetMb, clipDuration, estimatedAudioKbps(settings, containerName));
+  }
+
+  const filters = isCopy ? [] : frameFilters(settings, edits);
+  args.push('-c:v', encoderName, ...withFilters(encoderArgs, filters));
+
   if (videoHasAudio(settings)) {
     if (settings.videoAudio === 'copy' && !container.noAudioCopy) {
       args.push('-c:a', 'copy');
@@ -138,10 +308,11 @@ export const createVideoArgs = (
   // -t then sets the output's length.
   const seek = trim && trim.start > 0 ? ['-ss', seconds(trim.start)] : [];
   const length = trim ? ['-t', seconds(trim.end - trim.start)] : [];
+  const effectiveThreads = isCopy ? [] : threadArgs;
 
   const outputFilename = `${sanitizeFilename(outputName)}.${containerName}`;
   return {
-    ffmpegArgs: [...seek, '-i', inputFilename, ...threadArgs, ...length, ...args, outputFilename],
+    ffmpegArgs: [...seek, '-i', inputFilename, ...effectiveThreads, ...length, ...args, outputFilename],
     outputFilename,
   };
 };
@@ -153,6 +324,7 @@ export const createFFmpegArgs = (
   settings: FormatSettings,
   outputName: string,
   audioTrack: AudioTrack,
+  trim?: Trim,
 ): { ffmpegArgs: string[]; outputFilename: string } => {
   const format = FORMATS[codec];
   const keepVideo = Boolean(format.keepVideo && settings.isKeepVideo);
@@ -180,10 +352,12 @@ export const createFFmpegArgs = (
   args.push(...format.args(settings));
   if (!format.copiesAudio) args.push(...downmixArgs(format.stereoOnly, settings.downmixToStereo));
 
+  const seek = trim && trim.start > 0 ? ['-ss', seconds(trim.start)] : [];
+  const length = trim ? ['-t', seconds(trim.end - trim.start)] : [];
   const outputFilename = sanitizeFilename(outputName) + extension;
   // MKV refuses video packets without a PTS. Inputs from containers that don't need one (e.g.
   // MPEG-PS, or AVI with B-frames) can lack them, so make the missing ones up. Containers that
   // keep the input's own container have no such problem.
-  const input = keepVideo && extension === '.mkv' ? ['-fflags', '+genpts', '-i', inputFilename] : ['-i', inputFilename];
-  return { ffmpegArgs: [...input, ...args, outputFilename], outputFilename };
+  const genpts = keepVideo && extension === '.mkv' ? ['-fflags', '+genpts'] : [];
+  return { ffmpegArgs: [...genpts, ...seek, '-i', inputFilename, ...length, ...args, outputFilename], outputFilename };
 };
