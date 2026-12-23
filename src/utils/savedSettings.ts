@@ -1,4 +1,4 @@
-import { DEFAULT_SETTINGS, FORMATS, type Codec, type FormatSettings } from '../formats';
+import { DEFAULT_SETTINGS, FORMATS, type Codec, type FormatSettings } from '../config/formats';
 
 const STORAGE_KEY = 'av-converter:settings';
 

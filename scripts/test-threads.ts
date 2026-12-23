@@ -39,7 +39,7 @@ declare global {
 // ---------------------------------------------------------------------------------------
 
 /**
- * Encoders to test, with the arguments the converter uses for them (see src/videoEncoders.tsx),
+ * Encoders to test, with the arguments the converter uses for them (see src/config/videoEncoders.tsx),
  * minus the options that only affect quality. Each writes to a file named by its container.
  */
 const ENCODERS: Encoder[] = [

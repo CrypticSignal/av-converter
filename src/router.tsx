@@ -1,6 +1,6 @@
 import { createBrowserRouter } from 'react-router-dom';
-import RootLayout from './routes/RootLayout';
-import Homepage from './pages/Homepage';
+import RootLayout from './components/RootLayout';
+import ConverterPage from './pages/ConverterPage';
 import DownloadPage from './pages/DownloadPage';
 
 const router = createBrowserRouter([
@@ -11,7 +11,7 @@ const router = createBrowserRouter([
       { path: 'download', element: <DownloadPage /> },
       {
         index: true,
-        element: <Homepage />,
+        element: <ConverterPage />,
       },
     ],
   },

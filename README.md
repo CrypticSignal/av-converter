@@ -216,16 +216,22 @@ GitHub Actions runs both suites, the linter (which also type-checks the scripts)
 
 | Path | What it does |
 | --- | --- |
-| `src/formats.tsx` | One entry per output format: its label, extension, FFmpeg arguments and settings panel. |
-| `src/videoEncoders.tsx` | One entry per video encoder: its label, the containers it can be written to, its FFmpeg arguments and settings panel. |
-| `src/components/` | Small shared form controls (select, slider, yes/no radio, file input), the status panel, and the video trimmer. |
-| `src/utils/createFFmpegArgs.ts` | Builds the full FFmpeg command: which streams to include (`-map`), the format's arguments, and the shared options (keep the video, downmix to stereo). |
-| `src/utils/convertFile.ts` | Runs FFmpeg (WebAssembly) in the browser and downloads the result. |
-| `src/utils/ffmpegWorker.ts` | The worker that runs the FFmpeg core: a copy of ffmpeg.wasm's own, which can also mount a folder whose file is kept on disk. |
-| `src/utils/diskFileSystem.ts` | The file system behind that folder: it passes FFmpeg's reads and writes to a file in the browser's private storage, so the converted file isn't held in memory. |
-| `src/utils/outputStorage.ts` | The page's side of the private storage: where converted files go, reading one back to download it, and deleting them. |
-| `src/pages/Homepage.tsx` | The converter page. |
-| `src/utils/manualCommand.ts` | Checks and builds the arguments for a manual FFmpeg command. |
+| `src/config/formats.tsx` | One entry per audio output format: its label, extension, FFmpeg arguments and settings panel, plus shared `FormatSettings`. |
+| `src/config/videoEncoders.tsx` | One entry per video encoder: its label, the containers it can be written to, its FFmpeg arguments and settings panel. |
+| `src/components/ui/` | Reusable domain-agnostic UI primitives (alert, button, choice group, select, slider, progress bar, text field, subsection). |
+| `src/components/converter/` | Converter-specific controls: file picker, media info, media editor (trim/frame/crop/rotate), video/image settings, command preview, and output preview. |
+| `src/components/` | App-wide layout and status components (`RootLayout`, `Navbar`, `OperationStatus`). |
+| `src/hooks/` | Stateful converter hooks for the FFmpeg worker, file/IDR probing, fallback video previewing, and conversion lifecycle. |
+| `src/ffmpeg/createFFmpegArgs.ts` | Builds the full FFmpeg command: which streams to include (`-map`), the format's arguments, visual filters, and shared options. |
+| `src/ffmpeg/convertFile.ts` | Runs FFmpeg (WebAssembly) in the browser and downloads the result. |
+| `src/ffmpeg/ffmpegWorker.ts` | The worker that runs the FFmpeg core: a copy of ffmpeg.wasm's own, which can also mount a folder whose file is kept on disk. |
+| `src/ffmpeg/diskFileSystem.ts` | The file system behind that folder: it passes FFmpeg's reads and writes to a file in the browser's private storage, so the converted file isn't held in memory. |
+| `src/ffmpeg/outputStorage.ts` | The page's side of the private storage: where converted files go, reading one back to download it, and deleting them. |
+| `src/ffmpeg/manualCommand.ts` | Checks and builds the arguments for a manual FFmpeg command. |
+| `src/ffmpeg/probeFile.ts`, `bitrateMode.ts` | Reads duration, streams, bitrate control mode (CBR/ABR/VBR), and strict IDR keyframes with ffprobe. |
+| `src/ffmpeg/videoPreview.ts`, `estimateOutputSize.ts`, `trimUtils.ts` | Fallback MP4 preview generation, live output size estimation, and IDR cut-point/trim math. |
+| `src/utils/` | General browser and file helpers (`filename`, `fileType`, `mimeType`, `heif`, `progress`, `savedSettings`, `downloadFile`, `logVisit`). |
+| `src/pages/ConverterPage.tsx` | The converter page. |
 | `src/pages/DownloadPage.tsx` | The video downloader page, which streams progress from the backend. |
 | `scripts/test-keep-video.ts` | Tests "Keep the video" for every container and audio format that offers it, in Chromium (see Tests). |
 | `scripts/test-threads.ts` | Checks which video encoders need `-threads 4` on the multi-threaded FFmpeg core, in Chromium (see Tests). |
@@ -239,17 +245,17 @@ GitHub Actions runs both suites, the linter (which also type-checks the scripts)
 
 To add an output format:
 
-1. Add its name to `Codec` in `src/formats.tsx`.
+1. Add its name to `Codec` in `src/config/formats.tsx`.
 2. Add any settings it needs to `FormatSettings` and `DEFAULT_SETTINGS` (prefixed with the format's name, e.g. `mp3Bitrate`).
 3. Add an entry to `FORMATS` with its label, extension, FFmpeg `args` and settings `Panel`.
-4. Add a case to the `formats` list in `src/utils/createFFmpegArgs.test.ts`, with the arguments it should produce.
+4. Add a case to the `formats` list in `src/ffmpeg/createFFmpegArgs.test.ts`, with the arguments it should produce.
 
 To add a video encoder:
 
-1. Add an entry to `VIDEO_ENCODERS` in `src/videoEncoders.tsx`, keyed by its FFmpeg name. Give it
+1. Add an entry to `VIDEO_ENCODERS` in `src/config/videoEncoders.tsx`, keyed by its FFmpeg name. Give it
    the containers it can be written to (the first is the default), its FFmpeg `args`, and a settings
    `Panel` if it has any.
-2. Add any settings it needs to `FormatSettings` and `DEFAULT_SETTINGS` in `src/formats.tsx`.
+2. Add any settings it needs to `FormatSettings` and `DEFAULT_SETTINGS` in `src/config/formats.tsx`.
 3. Check that the cores can write each container you list. The encoder has to be in the build (see
    `vendor/ffmpeg-core/README.md`).
 

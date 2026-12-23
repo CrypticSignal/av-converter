@@ -13,7 +13,7 @@
  *   node scripts/test-keep-video.ts [--containers mp4,avi] [--formats AAC,MP3] [--timeout 120] [--keep DIR]
  *
  * Needs ffmpeg and ffprobe on the PATH. Prints one line per pairing and a summary; exits with
- * 1 if any pairing fails. Pairings the table in src/videoEncoders.tsx lists (so the container
+ * 1 if any pairing fails. Pairings the table in src/config/videoEncoders.tsx lists (so the container
  * is kept) are the ones this is for; a failure there means the table is wrong for video.
  */
 import { execFileSync } from 'node:child_process';
@@ -43,11 +43,11 @@ const PAGE_READY_TIMEOUT_MS = 30_000;
 // What to test
 // ---------------------------------------------------------------------------------------
 
-/** The audio formats that offer "Keep the video" (keepVideo in src/formats.tsx), with the codec ffprobe reports. */
+/** The audio formats that offer "Keep the video" (keepVideo in src/config/formats.tsx), with the codec ffprobe reports. */
 const FORMATS: Record<string, string> = { AAC: 'aac', AC3: 'ac3', ALAC: 'alac', DTS: 'dts', FLAC: 'flac', MP3: 'mp3' };
 
 /**
- * Containers that can be kept (those with audioFormats in src/videoEncoders.tsx), each with the
+ * Containers that can be kept (those with audioFormats in src/config/videoEncoders.tsx), each with the
  * FFmpeg arguments that make a sample in it: a video codec the container takes, and audio.
  */
 const CONTAINERS: Record<string, string[]> = {
@@ -101,7 +101,7 @@ if (options.keep) mkdirSync(options.keep, { recursive: true });
 // ---------------------------------------------------------------------------------------
 
 // The audio formats each container holds, read from the table the app uses.
-const table = readFileSync(join(repo, 'src', 'videoEncoders.tsx'), 'utf8');
+const table = readFileSync(join(repo, 'src', 'config', 'videoEncoders.tsx'), 'utf8');
 
 /** Whether the app says `container` can hold audio in `format` (if not, the output is .mkv). */
 const holds = (container: string, format: string) => {
@@ -109,7 +109,7 @@ const holds = (container: string, format: string) => {
 
   // Every container in CONTAINERS has a row. If one is missing, the table has probably been
   // reformatted and the pattern above needs updating. Guessing "no" would report false failures.
-  if (!row) throw new Error(`Found no audioFormats for ${container} in src/videoEncoders.tsx: update holds() in this script.`);
+  if (!row) throw new Error(`Found no audioFormats for ${container} in src/config/videoEncoders.tsx: update holds() in this script.`);
 
   return row[1].includes(`'${format}'`);
 };

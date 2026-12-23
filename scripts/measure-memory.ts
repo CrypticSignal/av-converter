@@ -2,7 +2,7 @@
 /**
  * Measures how much memory the browser needs to convert a large file, with the converted file
  * kept on disk (in the browser's private storage, as the converter does where it can; see
- * src/utils/outputStorage.ts) and held in memory (as it does where it can't). It's how the
+ * src/ffmpeg/outputStorage.ts) and held in memory (as it does where it can't). It's how the
  * figures in the README's "File size and memory" section were made, and it shows how large an
  * output each way can manage.
  *

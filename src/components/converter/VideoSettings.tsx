@@ -1,0 +1,170 @@
+/**
+ * The converter's settings for the Video output type, which re-encodes (or stream-copies)
+ * the video with one of VIDEO_ENCODERS (see src/config/videoEncoders.tsx). ConverterPage.tsx shows these
+ * when Video is picked.
+ */
+import React from 'react';
+import type { FormatSettings, SetSetting } from '../../config/formats';
+import { videoHasAudio } from '../../ffmpeg/createFFmpegArgs';
+import {
+  CONTAINERS, VIDEO_AUDIO_FORMATS, VIDEO_ENCODERS, type Container, containerHoldsAudio,
+  usesOriginalContainer, videoAudioEncodingOf, videoContainerOf, videoEncoderOf,
+} from '../../config/videoEncoders';
+import ChoiceGroup from '../ui/ChoiceGroup';
+import { DimensionFields, FPS_OPTIONS, PresetSelectWithCustom } from './DimensionFields';
+import DownmixControl from './DownmixControl';
+import SelectField from '../ui/SelectField';
+import SettingNote from '../ui/SettingNote';
+import Subsection from '../ui/Subsection';
+import TextField from '../ui/TextField';
+
+interface Props {
+  settings: FormatSettings;
+  set: SetSetting;
+  /** The selected video file's container, when a video file is chosen and its container is known. */
+  originalContainer?: Container;
+}
+
+/** The "Video encoder" dropdown's options, grouped as in videoEncoders.tsx. */
+const VIDEO_ENCODER_OPTIONS = Object.entries(VIDEO_ENCODERS).map(([value, { label, group }]) => [value, label, group] as const);
+
+/** The "Video encoder" and "Container" dropdowns, in the "Pick a format" step. */
+export const VideoFormatPicker = ({ settings, set, originalContainer }: Props) => {
+  const encoderName = videoEncoderOf(settings);
+  const containers = VIDEO_ENCODERS[encoderName].containers;
+  const canUseOriginal = Boolean(originalContainer && containers.includes(originalContainer));
+  const containerValue = usesOriginalContainer(settings, originalContainer)
+    ? 'original'
+    : videoContainerOf(settings, originalContainer);
+  return <>
+    {/* Every video encoder in FFmpeg's WebAssembly build, in groups. */}
+    <SelectField id="video_encoder" label="Video encoder" value={encoderName}
+      onChange={value => set('videoEncoder', value)} options={VIDEO_ENCODER_OPTIONS} />
+    {/* Only the containers this encoder can be written to, plus "Original" when a video file is selected. */}
+    <SelectField id="video_container" label="Container" value={containerValue}
+      onChange={value => set('videoContainer', value)}
+      options={[
+        ...(canUseOriginal ? [['original', `Original (.${originalContainer})`] as const] : []),
+        ...containers.map(name => [name, CONTAINERS[name].label] as const),
+      ]} />
+  </>;
+};
+
+/** The "Encoder settings" step for video: quality/target size, frame rate and size, and audio. */
+export const VideoEncoderSettings = ({ settings, set, originalContainer, audioTrackPicker, hasDuration = true }: Props & {
+  /** The audio track picker, when the file has several audio tracks. */
+  audioTrackPicker: React.ReactNode;
+  /** Whether the video's duration is known (needed for target-size bitrate calculation). */
+  hasDuration?: boolean;
+}) => {
+  const encoderName = videoEncoderOf(settings);
+  const encoder = VIDEO_ENCODERS[encoderName];
+  const isCopy = encoderName === 'copy';
+  const containerName = videoContainerOf(settings, originalContainer);
+  const container = CONTAINERS[containerName];
+  const usesTargetSize = Boolean(encoder.supportsTargetSize && settings.videoQualityMode === 'size');
+  // Whether the audio is re-encoded, rather than kept as it is or left out.
+  const reencodesAudio = videoHasAudio(settings, originalContainer) && (settings.videoAudio === 'encode' || Boolean(container.noAudioCopy));
+  // How the audio is encoded then: the container's fixed audio, or the chosen audio format.
+  const audioEncoder = reencodesAudio ? videoAudioEncodingOf(settings, originalContainer) : undefined;
+  // The chosen audio format's settings, when it's one the user picks.
+  const AudioPanel = audioEncoder?.format && VIDEO_AUDIO_FORMATS[audioEncoder.format].Panel;
+  // Downmixing is offered when the audio is encoded, unless the container sets the channels
+  // itself (DV is always stereo, AMV always mono).
+  const offersDownmix = Boolean(audioEncoder && !audioEncoder.args.includes('-ac'));
+
+  return <>
+    {/* Quality mode toggle (CRF vs Target file size) for CRF-based encoders. */}
+    {encoder.supportsTargetSize && (
+      <ChoiceGroup
+        ariaLabel="Video quality mode"
+        name="video_quality_mode"
+        value={settings.videoQualityMode}
+        onChange={value => set('videoQualityMode', value)}
+        options={[['crf', 'Quality (CRF)'], ['size', 'Target size (MB)']]}
+      />
+    )}
+
+    {usesTargetSize ? (
+      <>
+        <TextField
+          id="video_target_mb"
+          label="Target file size (MB)"
+          type="number"
+          min="0.5"
+          step="0.5"
+          value={settings.videoTargetMb}
+          onChange={e => set('videoTargetMb', e.target.value)}
+          className="mx-auto my-3 max-w-80"
+          helperText="Sets the video bitrate from the clip's duration minus audio, keeping a small margin for container overhead (useful for Discord/email limits)."
+        />
+        {!hasDuration && (
+          <SettingNote>
+            Waiting for the video&apos;s duration so the bitrate can be calculated.
+          </SettingNote>
+        )}
+      </>
+    ) : (
+      encoder.Panel && <encoder.Panel settings={settings} set={set} />
+    )}
+
+    {encoder.note && <SettingNote>{encoder.note}</SettingNote>}
+    {!encoder.Panel && !encoder.note && <SettingNote>This encoder has no settings.</SettingNote>}
+
+    {/* Frame rate and size, for re-encoded video (not stream copy). */}
+    {!isCopy && (
+      <Subsection title="Frame rate and size">
+        <PresetSelectWithCustom
+          id="video_fps"
+          label="Frame rate"
+          value={settings.videoFps}
+          onChange={value => set('videoFps', value)}
+          options={FPS_OPTIONS}
+          customLabel="Custom frame rate (fps)"
+          customValue={settings.videoFpsCustom}
+          onCustomChange={value => set('videoFpsCustom', value)}
+          min="1"
+          max="240"
+          step="0.1"
+          placeholder="e.g. 23.976"
+        />
+        <DimensionFields idPrefix="video" settings={settings} set={set} />
+        <SettingNote>
+          Set only the width or the height (or 50% / 25%) to keep the video&apos;s aspect ratio; setting both can stretch it.
+          A lower frame rate makes a smaller file (10 to 15 fps is typical for GIFs); a higher
+          one than the video&apos;s own repeats frames rather than making it smoother.
+        </SettingNote>
+      </Subsection>
+    )}
+
+    {/* The audio settings, unless the container can't hold audio (e.g. GIF). */}
+    {containerHoldsAudio(containerName) && (
+      <Subsection title="Audio">
+        {/* Re-encode, keep as it is (where the container allows it), or remove the audio. */}
+        <ChoiceGroup ariaLabel="Audio" name="video_audio"
+          // Containers that can't keep the audio as it is always re-encode it.
+          value={settings.videoAudio === 'copy' && container.noAudioCopy ? 'encode' : settings.videoAudio}
+          onChange={value => set('videoAudio', value)}
+          options={[
+            // A container with only one audio format names it here; others offer a choice below.
+            ['encode', container.fixedAudio ? `Re-encode (${container.fixedAudio.label})` : 'Re-encode'],
+            ...(!container.noAudioCopy ? [['copy', 'Do not re-encode'] as const] : []),
+            ['none', 'Remove the audio'],
+          ]} />
+        {settings.videoAudio === 'copy' && !container.noAudioCopy && (
+          <SettingNote>This fails if the container can&apos;t hold the audio&apos;s format; re-encoding always works.</SettingNote>
+        )}
+        {/* The audio format, from those the container can hold (AAC where it can), and its settings. */}
+        {audioEncoder?.format && <>
+          <SelectField id="video_audio_format" label="Audio format" value={audioEncoder.format}
+            onChange={value => set('videoAudioFormat', value)}
+            options={container.audioFormats!.map(name => [name, VIDEO_AUDIO_FORMATS[name].label] as const)} />
+          {AudioPanel && <AudioPanel settings={settings} set={set} />}
+        </>}
+        {videoHasAudio(settings, originalContainer) && audioTrackPicker}
+        {offersDownmix && <DownmixControl stereoOnly={Boolean(audioEncoder?.stereoOnly)}
+          value={settings.downmixToStereo} onChange={value => set('downmixToStereo', value)} />}
+      </Subsection>
+    )}
+  </>;
+};
