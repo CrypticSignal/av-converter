@@ -46,6 +46,40 @@ export const buildCutPoints = (keyframes: readonly Keyframe[], duration: number)
   return points;
 };
 
+/**
+ * Select a visually distinct subset of cut-point timestamps to render as tick marks along a slider
+ * track with `maxMarks` spacing slots (e.g. track pixel width / minimum gap between ticks).
+ *
+ * Keeps every cut point when they fit cleanly, and always returns real cut-point timestamps
+ * (preserving the first and last points) so long or dense videos still show clear markers without
+ * rendering thousands of overlapping DOM nodes.
+ */
+export const selectVisibleCutPointMarks = (
+  points: readonly CutPoint[],
+  duration: number,
+  maxMarks: number,
+): { marks: number[]; isThinned: boolean } => {
+  if (!Number.isFinite(duration) || duration <= 0 || points.length === 0 || maxMarks < 2) {
+    return { marks: [], isThinned: points.length > 0 };
+  }
+  const minGap = duration / maxMarks;
+  const first = points[0].time;
+  const last = points[points.length - 1].time;
+  const marks: number[] = [first];
+  let lastKept = first;
+  for (let i = 1; i < points.length - 1; i++) {
+    const time = points[i].time;
+    if (time - lastKept >= minGap && last - time >= minGap) {
+      marks.push(time);
+      lastKept = time;
+    }
+  }
+  if (points.length > 1 && last - lastKept > 1e-6) {
+    marks.push(last);
+  }
+  return { marks, isThinned: marks.length < points.length };
+};
+
 /** Index in [minIndex, maxIndex] whose timestamp is closest to `target` (ties prefer earlier index). */
 export const nearestCutPointIndex = (
   points: readonly CutPoint[],
