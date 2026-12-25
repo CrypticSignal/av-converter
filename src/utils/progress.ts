@@ -23,6 +23,19 @@ export function formatBytes(bytes: number): string {
   return unit === 0 ? `${Math.round(value)} B` : `${value.toFixed(1)} ${BYTE_UNITS[unit]}`;
 }
 
+const DECIMAL_BYTE_UNITS = ['B', 'KB', 'MB', 'GB', 'TB'];
+
+/** Format a byte count with decimal SI units (1 MB = 1,000,000 B), matching web upload limits. */
+export function formatDecimalBytes(bytes: number): string {
+  let value = bytes;
+  let unit = 0;
+  while (value >= 1000 && unit < DECIMAL_BYTE_UNITS.length - 1) {
+    value /= 1000;
+    unit++;
+  }
+  return unit === 0 ? `${Math.round(value)} B` : `${value.toFixed(2)} ${DECIMAL_BYTE_UNITS[unit]}`;
+}
+
 /** Format whole seconds as "45s", "2m 05s" or "1h 02m 05s". */
 export function formatDuration(seconds: number): string {
   const total = Math.max(0, Math.round(seconds));

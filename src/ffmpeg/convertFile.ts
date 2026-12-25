@@ -11,8 +11,9 @@ import multiThreadWasmURL from '../../vendor/ffmpeg-core/mt/ffmpeg-core.wasm?url
 // Our own copy of ffmpeg.wasm's worker, which can also keep a file on disk (see ffmpegWorker.ts).
 import ffmpegWorkerURL from './ffmpegWorker?worker&url';
 import type { AlertSeverity } from '../components/ui/Alert';
-import { nonnegative, OperationProgress } from '../utils/progress';
+import { formatBytes, nonnegative, OperationProgress } from '../utils/progress';
 import { downloadFile } from '../utils/downloadFile';
+import type { MultiPassPlan } from './createFFmpegArgs';
 import {
   fileFromBytes,
   mountDiskOutput,
@@ -217,6 +218,8 @@ export interface ConversionJob {
   file: File;
   /** Arguments that read the input as `-i <file.name>`. */
   ffmpegArgs: string[];
+  /** Optional multi-pass or CRF-first + 2-pass fallback execution plan. */
+  multiPass?: MultiPassPlan;
   outputFilename: string;
   /** False when the arguments may change the output's duration, so a percentage would mislead. */
   knownTimeline: boolean;
@@ -298,7 +301,7 @@ export const convertFile = async (ffmpeg: FFmpeg, job: ConversionJob) => {
 const convertOnce = async (ffmpeg: FFmpeg, job: ConversionJob, onDisk: boolean, retryReason?: RetryReason): Promise<RetryReason | void> => {
   // Whether this attempt moves to a single-threaded core because threads failed.
   const withoutThreads = retryReason === 'crashed' || retryReason === 'stalled';
-  const { file, ffmpegArgs, outputFilename, knownTimeline, outputDuration, signal, isActive, onAlert, onStatus, onLog, onOutput } = job;
+  const { file, ffmpegArgs, multiPass, outputFilename, knownTimeline, outputDuration, signal, isActive, onAlert, onStatus, onLog, onOutput } = job;
   const inputFilename = file.name;
   let retry: RetryReason | undefined;
   // Whether the multi-threaded core failed to start just now, so a single-threaded one is used.
@@ -317,6 +320,7 @@ const convertOnce = async (ffmpeg: FFmpeg, job: ConversionJob, onDisk: boolean, 
   let lastActivity = Date.now();
   let duration: number | undefined = knownTimeline ? outputDuration : undefined;
   let started: number | undefined;
+  let activeStage = 'Converting';
   // FFmpeg's first error line is usually the root cause; later ones are consequences.
   let firstError: string | undefined;
   const stillActive = () => isActive() && !signal?.aborted;
@@ -342,7 +346,7 @@ const convertOnce = async (ffmpeg: FFmpeg, job: ConversionJob, onDisk: boolean, 
     const seconds = nonnegative(time) ? time / 1_000_000 : undefined;
     const rate = seconds !== undefined && seconds > 0 && elapsed > 0 ? seconds / elapsed : undefined;
     const percent = duration && seconds !== undefined ? Math.min(100, seconds / duration * 100) : undefined;
-    report({ stage: 'Converting', elapsed, percent,
+    report({ stage: activeStage, elapsed, percent,
       detail: seconds !== undefined ? `Processed ${seconds.toFixed(1)}s` : undefined,
       speed: rate !== undefined ? `${rate.toFixed(2)}x` : undefined,
       eta: duration && seconds !== undefined && rate ? Math.max(0, duration - seconds) / rate : undefined });
@@ -357,6 +361,94 @@ const convertOnce = async (ffmpeg: FFmpeg, job: ConversionJob, onDisk: boolean, 
   let outputFolder: string[] | undefined;
   /** Whether OUTPUT_DIR is mounted, which keeps the file on disk open in FFmpeg's worker. */
   let outputMounted = false;
+  const passLogFiles = multiPass?.passLogFiles ?? [];
+
+  /** Delete any stale 2-pass statistics logs from MEMFS (Section 9 of the guide). */
+  const cleanPassLogs = async () => {
+    for (const logFile of passLogFiles) {
+      await ffmpeg.deleteFile(logFile).catch(() => {});
+    }
+  };
+
+  /** Rewrite `-i <inputFilename>` to the mounted input path, and optionally rewrite the final output path. */
+  const rewriteArgs = (rawArgs: string[], outputPath?: string) => rawArgs.map((arg, i) =>
+    rawArgs[i - 1] === '-i' && arg === inputFilename ? inputPath
+      : outputPath !== undefined && i === rawArgs.length - 1 ? outputPath
+      : arg);
+
+  /** Execute one FFmpeg pass with watchdog, progress stage tracking, and cooperative abort handling. */
+  const execPass = async (rawArgs: string[], stageLabel: string, outputPath?: string) => {
+    const args = rewriteArgs(rawArgs, outputPath);
+    activeStage = stageLabel;
+    started = performance.now();
+    report({ stage: stageLabel });
+    let exitCode: number;
+    // Only the multi-threaded core hangs this way. The single-threaded one is slower per frame,
+    // so a slow frame there is less clearly a hang, and it has no other core to fall back to.
+    lastActivity = Date.now();
+    const watchdog = usesThreads(ffmpeg) ? setInterval(() => {
+      if (Date.now() - lastActivity < STALL_TIMEOUT_MS) return;
+      stalled = true;
+      ffmpeg.terminate(); // Makes the exec below fail.
+    }, 1000) : undefined;
+    try {
+      exitCode = await ffmpeg.exec(args, -1, signal ? { signal } : undefined);
+    } catch (error) {
+      // Cooperative abort via AbortSignal is a normal cancel, not a core crash.
+      if (!signal?.aborted) execCrashed = true;
+      throw error;
+    } finally {
+      clearInterval(watchdog);
+    }
+    checkActive();
+    if (exitCode !== 0) throw new Error(`FFmpeg exited with code ${exitCode}`);
+    // Some of FFmpeg's writers carry on after a failed write and still exit with 0. A file that
+    // didn't fit on disk is incomplete either way.
+    if (storageFull && outputFolder) throw new Error('No space left on device');
+  };
+
+  /** Prepare output target (disk via OPFS when available, or MEMFS) and return its path for FFmpeg. */
+  const prepareOutputTarget = async (): Promise<string> => {
+    await ffmpeg.deleteFile(outputFilename).catch(() => {});
+    if (onDisk) {
+      outputFolder = await mountDiskOutput(ffmpeg, OUTPUT_DIR, outputFilename, checkActive);
+      outputMounted = Boolean(outputFolder);
+    }
+    return outputFolder ? `${OUTPUT_DIR}/${outputFilename}` : outputFilename;
+  };
+
+  /** Close/read the written output into a browser File (and optional OPFS folder ownership). */
+  const collectOutput = async (): Promise<{ outputFile: File; storageFolder?: string[] }> => {
+    if (outputFolder) {
+      // The output is on disk. Unmounting its folder closes the file in the worker, which until
+      // then is the only thing allowed to touch it.
+      await withTimeout(ffmpeg, ffmpeg.unmount(OUTPUT_DIR));
+      outputMounted = false;
+      checkActive();
+      // A File that refers to the bytes on disk. The browser reads it directly for previews,
+      // downloads, or follow-up conversions without loading the bytes into memory.
+      const stored = await storedOutput(outputFolder, outputFilename);
+      checkActive();
+      const outputFile = withFallbackMimeType(stored, outputFilename, mimeTypeFor(outputFilename));
+      // Hand ownership of the OPFS folder to the caller so the file stays available for preview,
+      // re-download, and chaining until replaced, cleared, or cleaned up after tab close.
+      const storageFolder = outputFolder;
+      outputFolder = undefined;
+      return { outputFile, storageFolder };
+    }
+    // The output is in FFmpeg's memory, from where it's copied to the page and then into a File.
+    // Copying a large output out of the worker is where memory most often runs out.
+    const fileData = await withTimeout(ffmpeg, ffmpeg.readFile(outputFilename));
+    checkActive();
+    // readFile returned a copy, so free FFmpeg's before making a third copy for the download.
+    // A large output would otherwise be held in memory three times at once.
+    await withTimeout(ffmpeg, ffmpeg.deleteFile(outputFilename)).catch(() => {});
+    checkActive();
+    return {
+      outputFile: fileFromBytes(fileData as Uint8Array, outputFilename, mimeTypeFor(outputFilename)),
+    };
+  };
+
   try {
     checkActive();
     report({ stage: 'Loading FFmpeg' });
@@ -387,84 +479,57 @@ const convertOnce = async (ffmpeg: FFmpeg, job: ConversionJob, onDisk: boolean, 
     filesTouched = true;
     // Never allow a failed execution to download a previous conversion's output.
     await ffmpeg.deleteFile(outputFilename).catch(() => {});
+    if (passLogFiles.length > 0) await cleanPassLogs();
     // Mount the input read-only so it is read on demand rather than copied into memory.
     // It lives in its own directory, so an output may share its name.
     inputMounted = await mountInputFile(ffmpeg, INPUT_DIR, file);
     if (!inputMounted) throw new Error('Could not read the file.');
     checkActive();
-    // Have FFmpeg write the output to disk, in the browser's private storage, where it can. The
-    // output then never has to fit in memory, however large it is. Our worker opens the file
-    // and mounts a folder holding it (see ffmpegWorker.ts). Where the browser can't (some
-    // private windows, older browsers), FFmpeg writes it to its own memory, as it always did.
-    if (onDisk) {
-      outputFolder = await mountDiskOutput(ffmpeg, OUTPUT_DIR, outputFilename, checkActive);
-      outputMounted = Boolean(outputFolder);
-    }
-    // Where FFmpeg writes the output: its last argument is always the output's filename.
-    const outputPath = outputFolder ? `${OUTPUT_DIR}/${outputFilename}` : outputFilename;
-    const args = ffmpegArgs.map((arg, i) =>
-      ffmpegArgs[i - 1] === '-i' && arg === inputFilename ? inputPath
-        : i === ffmpegArgs.length - 1 ? outputPath
-        : arg);
-    started = performance.now();
-    report({ stage: 'Converting' });
-    onAlert('info', withoutThreads ? 'Converting without multi-threading'
+
+    const baseInfoAlert = withoutThreads ? 'Converting without multi-threading'
       : fellBack ? 'Converting. Multi-threaded FFmpeg failed to start in this browser, so this will be slower.'
-      : 'Converting');
-    let exitCode: number;
-    // Only the multi-threaded core hangs this way. The single-threaded one is slower per frame,
-    // so a slow frame there is less clearly a hang, and it has no other core to fall back to.
-    lastActivity = Date.now();
-    const watchdog = usesThreads(ffmpeg) ? setInterval(() => {
-      if (Date.now() - lastActivity < STALL_TIMEOUT_MS) return;
-      stalled = true;
-      ffmpeg.terminate(); // Makes the exec below fail.
-    }, 1000) : undefined;
-    try {
-      exitCode = await ffmpeg.exec(args, -1, signal ? { signal } : undefined);
-    } catch (error) {
-      // Cooperative abort via AbortSignal is a normal cancel, not a core crash.
-      if (!signal?.aborted) execCrashed = true;
-      throw error;
-    } finally {
-      clearInterval(watchdog);
-    }
-    checkActive();
-    if (exitCode !== 0) throw new Error(`FFmpeg exited with code ${exitCode}`);
-    // Some of FFmpeg's writers carry on after a failed write and still exit with 0. A file that
-    // didn't fit on disk is incomplete either way.
-    if (storageFull && outputFolder) throw new Error('No space left on device');
-    report({ stage: 'Preparing output' });
+      : 'Converting';
+    onAlert('info', baseInfoAlert);
 
-    let outputFile: File;
-    let storageFolder: string[] | undefined;
-    if (outputFolder) {
-      // The output is on disk. Unmounting its folder closes the file in the worker, which until
-      // then is the only thing allowed to touch it.
-      await withTimeout(ffmpeg, ffmpeg.unmount(OUTPUT_DIR));
-      outputMounted = false;
-      checkActive();
-      // A File that refers to the bytes on disk. The browser reads it directly for previews,
-      // downloads, or follow-up conversions without loading the bytes into memory.
-      const stored = await storedOutput(outputFolder, outputFilename);
-      checkActive();
-      outputFile = withFallbackMimeType(stored, outputFilename, mimeTypeFor(outputFilename));
-      // Hand ownership of the OPFS folder to the caller so the file stays available for preview,
-      // re-download, and chaining until replaced, cleared, or cleaned up after tab close.
-      storageFolder = outputFolder;
-      outputFolder = undefined;
+    let result: { outputFile: File; storageFolder?: string[] };
+
+    if (multiPass?.kind === 'two-pass') {
+      await execPass(multiPass.pass1Args, 'Converting (Pass 1/2)');
+      const outputPath = await prepareOutputTarget();
+      await execPass(multiPass.pass2Args, 'Converting (Pass 2/2)', outputPath);
+      report({ stage: 'Preparing output' });
+      result = await collectOutput();
+    } else if (multiPass?.kind === 'crf-then-two-pass') {
+      const crfOutputPath = await prepareOutputTarget();
+      await execPass(multiPass.crfArgs, 'Converting (CRF pass)', crfOutputPath);
+      report({ stage: 'Checking CRF output size' });
+      const crfResult = await collectOutput();
+      if (crfResult.outputFile.size <= multiPass.maxBytes) {
+        onLog(`CRF encode (${formatBytes(crfResult.outputFile.size)}) fits within target cap (${formatBytes(multiPass.maxBytes)}) — keeping CRF output.`);
+        result = crfResult;
+      } else {
+        onLog(`CRF encode (${formatBytes(crfResult.outputFile.size)}) exceeded target cap (${formatBytes(multiPass.maxBytes)}) — running 2-pass ABR fallback.`);
+        onAlert('info', 'CRF output exceeded target size — running 2-pass ABR fallback...');
+        if (crfResult.storageFolder) void discardOutput(crfResult.storageFolder);
+        await cleanPassLogs();
+        await execPass(multiPass.pass1Args, 'Converting (Fallback Pass 1/2)');
+        const fallbackOutputPath = await prepareOutputTarget();
+        await execPass(multiPass.pass2Args, 'Converting (Fallback Pass 2/2)', fallbackOutputPath);
+        report({ stage: 'Preparing output' });
+        result = await collectOutput();
+      }
     } else {
-      // The output is in FFmpeg's memory, from where it's copied to the page and then into a File.
-      // Copying a large output out of the worker is where memory most often runs out.
-      const fileData = await withTimeout(ffmpeg, ffmpeg.readFile(outputFilename));
-      checkActive();
-      // readFile returned a copy, so free FFmpeg's before making a third copy for the download.
-      // A large output would otherwise be held in memory three times at once.
-      await withTimeout(ffmpeg, ffmpeg.deleteFile(outputFilename)).catch(() => {});
-      checkActive();
-      outputFile = fileFromBytes(fileData as Uint8Array, outputFilename, mimeTypeFor(outputFilename));
+      // Have FFmpeg write the output to disk, in the browser's private storage, where it can. The
+      // output then never has to fit in memory, however large it is. Our worker opens the file
+      // and mounts a folder holding it (see ffmpegWorker.ts). Where the browser can't (some
+      // private windows, older browsers), FFmpeg writes it to its own memory, as it always did.
+      const outputPath = await prepareOutputTarget();
+      await execPass(ffmpegArgs, 'Converting', outputPath);
+      report({ stage: 'Preparing output' });
+      result = await collectOutput();
     }
 
+    const { outputFile, storageFolder } = result;
     const objectURL = URL.createObjectURL(outputFile);
     onOutput({
       url: objectURL,
@@ -503,7 +568,10 @@ const convertOnce = async (ffmpeg: FFmpeg, job: ConversionJob, onDisk: boolean, 
     // Clean up FFmpeg's mounted folders whenever the worker is still alive (including after a
     // cooperative AbortSignal cancellation), so the core stays reusable without leaks.
     const canCleanWorker = ffmpeg.loaded;
-    if (filesTouched && canCleanWorker) await ffmpeg.deleteFile(outputFilename).catch(() => {});
+    if (filesTouched && canCleanWorker) {
+      await ffmpeg.deleteFile(outputFilename).catch(() => {});
+      if (passLogFiles.length > 0) await cleanPassLogs();
+    }
     if (inputMounted && canCleanWorker) await ffmpeg.unmount(INPUT_DIR).catch(() => {});
     // Close the file on disk, if it's still open in the worker.
     if (outputMounted && canCleanWorker) await ffmpeg.unmount(OUTPUT_DIR).catch(() => {});

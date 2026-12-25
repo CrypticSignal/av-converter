@@ -2,11 +2,21 @@ import { useCallback, useEffect, useRef, useState, type RefObject } from 'react'
 import type { FFmpeg } from '@ffmpeg/ffmpeg';
 import type { AlertSeverity } from '../components/ui/Alert';
 import { ABORT_GRACE_MS, convertFile, OUT_OF_MEMORY_ADVICE, type ConvertedFile } from '../ffmpeg/convertFile';
+import type { MultiPassPlan } from '../ffmpeg/createFFmpegArgs';
 import { supportsCooperativeAbort } from '../ffmpeg/ffmpegFs';
 import { discardOutput } from '../ffmpeg/outputStorage';
 import { formatCommand } from '../ffmpeg/parseArgs';
 import type { OperationProgress } from '../utils/progress';
 import { markConversionEnded, markConversionStarted, takeUnfinishedConversion } from '../utils/unfinishedConversion';
+
+/** Format a single-pass or multi-pass conversion plan as a displayable shell command string. */
+export const formatConversionCommand = (ffmpegArgs: string[], multiPass?: MultiPassPlan): string => {
+  if (!multiPass) return `ffmpeg ${formatCommand(ffmpegArgs)}`;
+  if (multiPass.kind === 'two-pass') {
+    return `ffmpeg ${formatCommand(multiPass.pass1Args)} &&\nffmpeg ${formatCommand(multiPass.pass2Args)}`;
+  }
+  return `# Pass 1 (CRF — kept if within cap):\nffmpeg ${formatCommand(multiPass.crfArgs)}\n# Fallback if over cap (2-Pass ABR):\nffmpeg ${formatCommand(multiPass.pass1Args)} &&\nffmpeg ${formatCommand(multiPass.pass2Args)}`;
+};
 
 /**
  * The input filename of a conversion the tab crashed during (almost always from running out
@@ -24,6 +34,7 @@ interface UseConversionOptions {
 export interface RunConversionOptions {
   file: File;
   ffmpegArgs: string[];
+  multiPass?: MultiPassPlan;
   outputFilename: string;
   knownTimeline: boolean;
   outputDuration?: number;
@@ -145,6 +156,7 @@ export const useConversion = ({ ffmpegRef, getFFmpeg, terminateWorker }: UseConv
   const startConversion = useCallback(({
     file,
     ffmpegArgs,
+    multiPass,
     outputFilename,
     knownTimeline,
     outputDuration,
@@ -156,7 +168,7 @@ export const useConversion = ({ ffmpegRef, getFFmpeg, terminateWorker }: UseConv
     if (cancelFallbackTimerRef.current !== null) teardownConversion();
 
     setAlert(null);
-    setRunningCommand(`ffmpeg ${formatCommand(ffmpegArgs)}`);
+    setRunningCommand(formatConversionCommand(ffmpegArgs, multiPass));
     const currentSession = {};
     activeSessionRef.current = currentSession;
     isConvertingRef.current = true;
@@ -178,6 +190,7 @@ export const useConversion = ({ ffmpegRef, getFFmpeg, terminateWorker }: UseConv
         await convertFile(ffmpeg, {
           file,
           ffmpegArgs,
+          multiPass,
           outputFilename,
           knownTimeline,
           outputDuration,

@@ -66,7 +66,11 @@ class FakeFFmpeg {
   off = (event: string, listener: (event: { message: string }) => void) => {
     if (event === 'log') this.logListeners.delete(listener);
   };
-  deleteFile = async () => true;
+  deletedFiles: string[] = [];
+  deleteFile = async (name: string) => {
+    this.deletedFiles.push(name);
+    return true;
+  };
   createDir = async () => true;
   /** Every mount, as [file system, options, folder]. */
   mounts: [string, unknown, string][] = [];
@@ -490,5 +494,102 @@ describe('convertFile', () => {
     expect(onOutput).not.toHaveBeenCalled();
     expect(statuses).not.toContain('Conversion failed');
     expect(alerts.some(([severity]) => severity === 'error')).toBe(false);
+  });
+
+  describe('multi-pass target-size plans', () => {
+    it('executes Pass 1 then Pass 2 for 2-Pass ABR and deletes pass log files afterward', async () => {
+      const { convertFile } = await importFresh();
+      const ffmpeg = new FakeFFmpeg();
+      const onOutput = vi.fn();
+      const statuses: string[] = [];
+      await convertFile(asFFmpeg(ffmpeg), {
+        file: new File(['input'], 'in.mp4'),
+        ffmpegArgs: ['-i', 'in.mp4', '-c:v', 'libx264', '-b:v', '1000k', '-pass', '2', 'out.mp4'],
+        multiPass: {
+          kind: 'two-pass',
+          pass1Args: ['-i', 'in.mp4', '-c:v', 'libx264', '-b:v', '1000k', '-pass', '1', '-an', '-f', 'null', '-'],
+          pass2Args: ['-i', 'in.mp4', '-c:v', 'libx264', '-b:v', '1000k', '-pass', '2', 'out.mp4'],
+          passLogFiles: ['ffmpeg2pass-0.log', 'ffmpeg2pass-0.log.mbtree'],
+        },
+        outputFilename: 'out.mp4',
+        knownTimeline: true,
+        isActive: () => true,
+        onAlert: () => {},
+        onStatus: ({ stage }) => statuses.push(stage),
+        onLog: () => {},
+        onOutput,
+      });
+      expect(ffmpeg.execs).toEqual([
+        ['-i', '/input/in.mp4', '-c:v', 'libx264', '-b:v', '1000k', '-pass', '1', '-an', '-f', 'null', '-'],
+        ['-i', '/input/in.mp4', '-c:v', 'libx264', '-b:v', '1000k', '-pass', '2', 'out.mp4'],
+      ]);
+      expect(statuses).toContain('Converting (Pass 1/2)');
+      expect(statuses).toContain('Converting (Pass 2/2)');
+      expect(ffmpeg.deletedFiles).toContain('ffmpeg2pass-0.log');
+      expect(ffmpeg.deletedFiles).toContain('ffmpeg2pass-0.log.mbtree');
+      expect(onOutput).toHaveBeenCalledOnce();
+    });
+
+    it('keeps the Pass 1 CRF output in CRF-First + 2-Pass Fallback when it fits within maxBytes', async () => {
+      const { convertFile } = await importFresh();
+      const ffmpeg = new FakeFFmpeg();
+      ffmpeg.readFile.mockResolvedValue(new Uint8Array(500)); // 500 B <= 1000 B cap
+      const onOutput = vi.fn();
+      await convertFile(asFFmpeg(ffmpeg), {
+        file: new File(['input'], 'in.mp4'),
+        ffmpegArgs: ['-i', 'in.mp4', '-c:v', 'libx264', '-crf', '23', 'out.mp4'],
+        multiPass: {
+          kind: 'crf-then-two-pass',
+          crfArgs: ['-i', 'in.mp4', '-c:v', 'libx264', '-crf', '23', 'out.mp4'],
+          pass1Args: ['-i', 'in.mp4', '-c:v', 'libx264', '-b:v', '500k', '-pass', '1', '-an', '-f', 'null', '-'],
+          pass2Args: ['-i', 'in.mp4', '-c:v', 'libx264', '-b:v', '500k', '-pass', '2', 'out.mp4'],
+          maxBytes: 1000,
+          passLogFiles: ['ffmpeg2pass-0.log'],
+        },
+        outputFilename: 'out.mp4',
+        knownTimeline: true,
+        isActive: () => true,
+        onAlert: () => {},
+        onStatus: () => {},
+        onLog: () => {},
+        onOutput,
+      });
+      expect(ffmpeg.execs).toHaveLength(1);
+      expect(onOutput).toHaveBeenCalledWith(expect.objectContaining({ size: 500 }));
+    });
+
+    it('falls back to 2-Pass ABR when CRF Pass 1 exceeds maxBytes', async () => {
+      const { convertFile } = await importFresh();
+      const ffmpeg = new FakeFFmpeg();
+      ffmpeg.readFile
+        .mockResolvedValueOnce(new Uint8Array(2000)) // CRF output exceeds 1000 B cap
+        .mockResolvedValueOnce(new Uint8Array(900)); // Fallback 2-pass output fits
+      const onOutput = vi.fn();
+      const statuses: string[] = [];
+      await convertFile(asFFmpeg(ffmpeg), {
+        file: new File(['input'], 'in.mp4'),
+        ffmpegArgs: ['-i', 'in.mp4', '-c:v', 'libx264', '-crf', '23', 'out.mp4'],
+        multiPass: {
+          kind: 'crf-then-two-pass',
+          crfArgs: ['-i', 'in.mp4', '-c:v', 'libx264', '-crf', '23', 'out.mp4'],
+          pass1Args: ['-i', 'in.mp4', '-c:v', 'libx264', '-b:v', '500k', '-pass', '1', '-an', '-f', 'null', '-'],
+          pass2Args: ['-i', 'in.mp4', '-c:v', 'libx264', '-b:v', '500k', '-pass', '2', 'out.mp4'],
+          maxBytes: 1000,
+          passLogFiles: ['ffmpeg2pass-0.log'],
+        },
+        outputFilename: 'out.mp4',
+        knownTimeline: true,
+        isActive: () => true,
+        onAlert: () => {},
+        onStatus: ({ stage }) => statuses.push(stage),
+        onLog: () => {},
+        onOutput,
+      });
+      expect(ffmpeg.execs).toHaveLength(3);
+      expect(statuses).toContain('Converting (CRF pass)');
+      expect(statuses).toContain('Converting (Fallback Pass 1/2)');
+      expect(statuses).toContain('Converting (Fallback Pass 2/2)');
+      expect(onOutput).toHaveBeenCalledWith(expect.objectContaining({ size: 900 }));
+    });
   });
 });

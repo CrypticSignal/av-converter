@@ -15,6 +15,12 @@ import {
   type CropRect,
   type Trim,
 } from './createFFmpegArgs';
+import {
+  estimateTargetSizeBytes,
+  resolveAudioBudgetKbps,
+  resolveTargetSizeParams,
+  unitFactors,
+} from './targetSize';
 
 export interface EstimateInput {
   fileSize: number;
@@ -233,13 +239,6 @@ export const estimateOutputBytes = (input: EstimateInput): number | null => {
     return Math.max(1024, Math.round(clipInputBytes - fallbackInputAudio + audioBytes));
   }
 
-  if (encoder.supportsTargetSize && settings.videoQualityMode === 'size') {
-    const targetMb = Number(settings.videoTargetMb);
-    return Number.isFinite(targetMb) && targetMb > 0
-      ? Math.round(targetMb * 1024 * 1024)
-      : null;
-  }
-
   const outDims = resolveOutputDimensions(settings, width, height, crop, rotate);
   const areaRatio = outDims && width && height
     ? Math.min(4, (outDims.width * outDims.height) / (width * height))
@@ -261,9 +260,53 @@ export const estimateOutputBytes = (input: EstimateInput): number | null => {
   }
 
   const audioBytes = clipDur > 0 ? estimateVideoAudioBytes(settings, clipDur, audioOptions) : 0;
+  const containerName = videoContainerOf(settings, input.originalContainer);
+
+  if (encoder.supportsTargetSize && settings.videoQualityMode === 'size') {
+    const targetMb = Number(settings.videoTargetMb);
+    if (!Number.isFinite(targetMb) || targetMb <= 0) return null;
+    const { bytesPerMb } = unitFactors(settings.videoTargetUnit === 'binary' ? 'binary' : 'decimal');
+    if (clipDur <= 0) {
+      return Math.round(targetMb * bytesPerMb);
+    }
+    const audioKbps = resolveAudioBudgetKbps(settings, containerName, {
+      originalContainer: input.originalContainer,
+      hasAudioStream: input.hasAudioStream,
+      audioBitrateBps: input.audioBitrate,
+      outputAudioTracks: input.outputAudioTracks,
+      hasVideoAudio: videoHasAudio(settings, input.originalContainer),
+    });
+    const params = resolveTargetSizeParams({
+      settings,
+      encoderName,
+      container: containerName,
+      clipDurationSec: clipDur,
+      audioKbps,
+      fps: targetFps ?? fps,
+    });
+    if (!params) return null;
+
+    const crfSpec = CODEC_CRF[encoderName];
+    let crfVideoBytes: number | null = null;
+    if (fileSize > 0 && crfSpec) {
+      const baseVideoBytes = inputAudioBytes !== undefined
+        ? Math.max(fileSize * durRatio - inputAudioBytes, 1024)
+        : Math.max(fileSize * durRatio * 0.88, 1024);
+      const crfFactor = 2 ** ((crfSpec.ref - crfSpec.value(settings)) / 6);
+      // Shorter keyframe intervals add I-frames and raise CRF bitrate; longer VOD GOPs save a few percent.
+      const gopFactor = params.gop < 120
+        ? 1 + Math.min(0.25, ((120 - params.gop) / 120) * 0.18)
+        : params.gop > 240
+          ? Math.max(0.95, 1 - ((params.gop - 240) / 600) * 0.04)
+          : 1;
+      crfVideoBytes = Math.max(1024, Math.round(baseVideoBytes * areaRatio * fpsRatio * crfFactor * crfSpec.factor * gopFactor));
+    }
+
+    return estimateTargetSizeBytes(params, clipDur, audioBytes, containerName, crfVideoBytes);
+  }
 
   // Fixed-bitrate video encoders (e.g. wmv2, h263, etc.) expose -b:v directly.
-  const encoderArgs = encoder.args?.(settings, videoContainerOf(settings, input.originalContainer)) ?? [];
+  const encoderArgs = encoder.args?.(settings, containerName) ?? [];
   const bvIdx = encoderArgs.indexOf('-b:v');
   const bvMatch = bvIdx !== -1 ? encoderArgs[bvIdx + 1]?.match(/^(\d+)k$/i) : null;
   if (bvMatch && clipDur > 0) {

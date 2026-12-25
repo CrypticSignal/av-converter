@@ -1,0 +1,546 @@
+/**
+ * Target-size encoder controls: File Size Constraining Method picker, target size & unit (decimal MB vs binary MiB),
+ * encoder CRF & preset/speed controls, and editable rate-control / VBV parameters with smart auto-calculated defaults.
+ */
+import React, { useState } from 'react';
+import type { FormatSettings, SetSetting } from '../../config/formats';
+import { videoContainerOf, videoEncoderOf, type Container } from '../../config/videoEncoders';
+import { resolveVideoFps, videoHasAudio } from '../../ffmpeg/createFFmpegArgs';
+import {
+  encoderRateControlCaps,
+  resolveAudioBudgetKbps,
+  resolveSizeMethod,
+  resolveTargetSizeParams,
+  SIZE_CONSTRAINING_METHODS,
+  SIZE_METHOD_MAP,
+  tightBitrateAdvice,
+  type SizeConstrainingMethod,
+  type TargetSizeUnit,
+} from '../../ffmpeg/targetSize';
+import { formatBytes, formatDecimalBytes } from '../../utils/progress';
+import LabeledSlider from '../ui/LabeledSlider';
+import SelectField from '../ui/SelectField';
+import SettingNote from '../ui/SettingNote';
+import Subsection from '../ui/Subsection';
+import TextField from '../ui/TextField';
+
+const X26X_PRESETS = ['ultrafast', 'superfast', 'veryfast', 'faster', 'fast', 'medium', 'slow', 'slower', 'veryslow']
+  .map(preset => [preset, preset] as const);
+
+interface AutoNumberFieldProps {
+  id: string;
+  label: string;
+  /** Empty string means auto (use computedDefault). */
+  override: string;
+  computedDefault: number;
+  onChange: (value: string) => void;
+  min?: string;
+  max?: string;
+  step?: string;
+  helperText?: React.ReactNode;
+}
+
+/**
+ * A numeric field pre-populated with its live auto-calculated default.
+ * Users can edit freely (including clearing to empty to restore auto) and reset with one click.
+ */
+const AutoNumberField = ({
+  id,
+  label,
+  override,
+  computedDefault,
+  onChange,
+  min,
+  max,
+  step,
+  helperText,
+}: AutoNumberFieldProps) => {
+  const [isFocused, setIsFocused] = useState(false);
+  const [draft, setDraft] = useState('');
+  const isCustom = override.trim() !== '';
+  const displayValue = isFocused ? draft : (isCustom ? override : String(computedDefault));
+
+  return (
+    <div className="text-left">
+      <div className="mb-1.5 flex items-center justify-between gap-2">
+        <label htmlFor={id} className="block text-xs font-medium text-slate-400">
+          {label}
+        </label>
+        {isCustom ? (
+          <button
+            type="button"
+            onClick={() => {
+              setDraft('');
+              onChange('');
+            }}
+            className="text-[11px] font-medium text-violet-300 hover:text-violet-200 cursor-pointer"
+          >
+            Reset
+          </button>
+        ) : (
+          <span className="text-[10px] uppercase tracking-wide text-slate-500">Auto</span>
+        )}
+      </div>
+      <input
+        id={id}
+        type="number"
+        min={min}
+        max={max}
+        step={step}
+        value={displayValue}
+        aria-describedby={helperText ? `${id}-helper` : undefined}
+        className="field tabular-nums"
+        onFocus={() => {
+          setIsFocused(true);
+          setDraft(isCustom ? override : String(computedDefault));
+        }}
+        onChange={e => {
+          const next = e.target.value;
+          setDraft(next);
+          onChange(next);
+        }}
+        onBlur={() => {
+          setIsFocused(false);
+          if (!draft.trim()) onChange('');
+        }}
+      />
+      {helperText && (
+        <p id={`${id}-helper`} className="mt-1.5 text-xs leading-relaxed text-slate-400">
+          {helperText}
+        </p>
+      )}
+    </div>
+  );
+};
+
+/** CRF slider + Preset/Speed controls tailored for target-size mode (hides CRF when the method is pure bitrate). */
+const TargetSizeEncoderQualityControls = ({
+  encoderName,
+  settings,
+  set,
+  showCrf,
+}: {
+  encoderName: string;
+  settings: FormatSettings;
+  set: SetSetting;
+  showCrf: boolean;
+}) => {
+  if (encoderName === 'libx264') {
+    return <>
+      {showCrf && (
+        <>
+          <LabeledSlider id="target_x264_crf" label="CRF" value={settings.x264Crf}
+            onChange={v => set('x264Crf', v)} min={0} max={51} step={1} />
+          <SettingNote>Target quality before the bitrate cap kicks in (20–23 is a good baseline).</SettingNote>
+        </>
+      )}
+      <SelectField id="target_x264_preset" label="Preset" value={settings.x264Preset}
+        onChange={v => set('x264Preset', v)} options={X26X_PRESETS}
+        helperText="Slower presets squeeze noticeably better quality into the same file size cap, at the cost of encoding time." />
+    </>;
+  }
+  if (encoderName === 'libx265') {
+    return <>
+      {showCrf && (
+        <>
+          <LabeledSlider id="target_x265_crf" label="CRF" value={settings.x265Crf}
+            onChange={v => set('x265Crf', v)} min={0} max={51} step={1} />
+          <SettingNote>Target quality before the VBV cap kicks in (24–28 is typical for HEVC).</SettingNote>
+        </>
+      )}
+      <SelectField id="target_x265_preset" label="Preset" value={settings.x265Preset}
+        onChange={v => set('x265Preset', v)} options={X26X_PRESETS}
+        helperText="Slower presets improve compression efficiency inside tight file size caps." />
+    </>;
+  }
+  if (encoderName === 'libvpx-vp9') {
+    return <>
+      {showCrf && (
+        <>
+          <LabeledSlider id="target_vpx_crf" label="CRF" value={settings.vpxCrf}
+            onChange={v => set('vpxCrf', v)} min={0} max={63} step={1} />
+          <SettingNote>Target quality before the bitrate cap kicks in (28–31 is typical for VP9).</SettingNote>
+        </>
+      )}
+      <LabeledSlider id="target_vpx_speed" label="Speed" value={settings.vpxSpeed}
+        onChange={v => set('vpxSpeed', v)} min={0} max={5} step={1} />
+    </>;
+  }
+  if (encoderName === 'libaom-av1') {
+    return <>
+      {showCrf && (
+        <>
+          <LabeledSlider id="target_aom_crf" label="CRF" value={settings.aomCrf}
+            onChange={v => set('aomCrf', v)} min={0} max={63} step={1} />
+          <SettingNote>Target quality before the bitrate cap kicks in (28–34 is typical for AV1).</SettingNote>
+        </>
+      )}
+      <LabeledSlider id="target_aom_speed" label="Speed" value={settings.aomSpeed}
+        onChange={v => set('aomSpeed', v)} min={5} max={8} step={1} />
+    </>;
+  }
+  if (encoderName === 'libsvtav1') {
+    return <>
+      {showCrf && (
+        <>
+          <LabeledSlider id="target_av1_crf" label="CRF" value={settings.av1Crf}
+            onChange={v => set('av1Crf', v)} min={0} max={63} step={1} />
+          <SettingNote>Target quality before the max bitrate (mbr) cap kicks in (28–35 is typical).</SettingNote>
+        </>
+      )}
+      <LabeledSlider id="target_av1_preset" label="Speed" value={settings.av1Preset}
+        onChange={v => set('av1Preset', v)} min={4} max={12} step={1} />
+    </>;
+  }
+  if (encoderName === 'libvpx') {
+    return <>
+      {showCrf && (
+        <>
+          <LabeledSlider id="target_vp8_crf" label="CRF" value={settings.vp8Crf}
+            onChange={v => set('vp8Crf', v)} min={4} max={63} step={1} />
+          <SettingNote>Target quality before the bitrate cap kicks in (10 is a good starting point).</SettingNote>
+        </>
+      )}
+      <LabeledSlider id="target_vp8_speed" label="Speed" value={settings.vpxSpeed}
+        onChange={v => set('vpxSpeed', v)} min={0} max={5} step={1} />
+    </>;
+  }
+  return null;
+};
+
+export interface TargetSizeSettingsProps {
+  settings: FormatSettings;
+  set: SetSetting;
+  originalContainer?: Container;
+  clipDuration?: number;
+  probedFps?: number;
+  probedHeight?: number;
+  hasAudioStream?: boolean;
+  audioBitrate?: number;
+  outputAudioTracks?: number;
+  estimatedOutputBytes?: number | null;
+}
+
+const TargetSizeSettings = ({
+  settings,
+  set,
+  originalContainer,
+  clipDuration,
+  probedFps,
+  probedHeight,
+  hasAudioStream,
+  audioBitrate,
+  outputAudioTracks,
+  estimatedOutputBytes,
+}: TargetSizeSettingsProps) => {
+  const encoderName = videoEncoderOf(settings);
+  const containerName = videoContainerOf(settings, originalContainer);
+  const caps = encoderRateControlCaps(encoderName);
+  const activeMethod = resolveSizeMethod(settings.videoSizeMethod, encoderName);
+  const methodInfo = SIZE_METHOD_MAP[activeMethod];
+  const availableMethods = SIZE_CONSTRAINING_METHODS.filter(m => caps.supportsTwoPass || !m.usesMultiPass);
+
+  let effectiveFps = probedFps;
+  try {
+    effectiveFps = resolveVideoFps(settings, probedFps) ?? probedFps;
+  } catch {
+    // Keep probed fps while custom fps is partially typed.
+  }
+
+  const audioKbps = resolveAudioBudgetKbps(settings, containerName, {
+    originalContainer,
+    hasAudioStream,
+    audioBitrateBps: audioBitrate,
+    outputAudioTracks,
+    hasVideoAudio: videoHasAudio(settings, originalContainer),
+  });
+
+  const params = clipDuration && clipDuration > 0
+    ? resolveTargetSizeParams({
+        settings,
+        encoderName,
+        container: containerName,
+        clipDurationSec: clipDuration,
+        audioKbps,
+        fps: effectiveFps,
+      })
+    : null;
+
+  const resetRateControlDefaults = () => {
+    set('videoTargetHeadroom', '');
+    set('videoTargetBitrate', '');
+    set('videoTargetMaxrate', '');
+    set('videoTargetBufsize', '');
+    set('videoTargetVbvInit', '');
+    set('videoTargetRcLookahead', '');
+    set('videoTargetQcomp', '');
+    set('videoTargetGop', '');
+    set('videoTargetFsMb', '');
+  };
+
+  const primaryVideoKbps = params
+    ? (methodInfo.usesVbv ? params.maxrateKbps : params.videoBitrateKbps)
+    : undefined;
+  const advice = primaryVideoKbps !== undefined && activeMethod !== 'hard-cutoff'
+    ? tightBitrateAdvice(primaryVideoKbps, probedHeight)
+    : null;
+
+  const exceedsCap = Boolean(
+    params && estimatedOutputBytes !== null && estimatedOutputBytes !== undefined && estimatedOutputBytes > params.maxBytes,
+  );
+  const hitsFsCutoff = Boolean(
+    params && activeMethod === 'hard-cutoff'
+    && estimatedOutputBytes !== null && estimatedOutputBytes !== undefined
+    && estimatedOutputBytes >= params.fsBytes,
+  );
+
+  return (
+    <>
+      <SelectField
+        id="video_size_method"
+        label="File size constraining method"
+        value={activeMethod}
+        onChange={value => set('videoSizeMethod', value as SizeConstrainingMethod)}
+        options={availableMethods.map(m => [m.id, m.label] as const)}
+        helperText={`${methodInfo.passes} — ${methodInfo.description}`}
+      />
+      {caps.twoPassUnavailableReason && (
+        <SettingNote>{caps.twoPassUnavailableReason}</SettingNote>
+      )}
+
+      <div className="mx-auto my-3 grid max-w-lg grid-cols-1 gap-3 sm:grid-cols-2">
+        <TextField
+          id="video_target_mb"
+          label={`Target file size (${settings.videoTargetUnit === 'binary' ? 'MiB' : 'MB'})`}
+          type="number"
+          min="0.5"
+          step="0.5"
+          value={settings.videoTargetMb}
+          onChange={e => set('videoTargetMb', e.target.value)}
+        />
+        <SelectField
+          id="video_target_unit"
+          label="Size unit (multiplier M)"
+          value={settings.videoTargetUnit}
+          onChange={value => set('videoTargetUnit', value as TargetSizeUnit)}
+          fullWidth
+          options={[
+            ['decimal', 'Decimal MB (M = 8000 — Discord / web)'],
+            ['binary', 'Binary MiB (M = 8388.6 — Windows)'],
+          ]}
+        />
+      </div>
+
+      <TargetSizeEncoderQualityControls
+        encoderName={encoderName}
+        settings={settings}
+        set={set}
+        showCrf={methodInfo.usesCrf}
+      />
+
+      {!clipDuration || clipDuration <= 0 ? (
+        <SettingNote>
+          Waiting for the video&apos;s duration so bitrate, -maxrate, -bufsize, and VBV defaults can be calculated.
+        </SettingNote>
+      ) : params ? (
+        <Subsection title="Rate control & VBV parameters">
+          <div className="mt-2.5 mb-3 flex flex-wrap items-center justify-between gap-2 rounded-xl bg-black/30 px-3 py-2.5 text-left text-xs ring-1 ring-white/10">
+            <div className="space-y-0.5 tabular-nums">
+              <div className="flex flex-wrap items-center gap-x-2 gap-y-0.5">
+                <span className="text-slate-400">Estimated size:</span>
+                {estimatedOutputBytes !== null && estimatedOutputBytes !== undefined ? (
+                  <span className={exceedsCap ? 'font-semibold text-amber-300' : 'font-semibold text-cyan-300'}>
+                    ~{params.unit === 'decimal' ? formatDecimalBytes(estimatedOutputBytes) : formatBytes(estimatedOutputBytes)}
+                    {' '}
+                    <span className="font-normal text-slate-400">
+                      ({params.unit === 'decimal' ? formatBytes(estimatedOutputBytes) : formatDecimalBytes(estimatedOutputBytes)})
+                    </span>
+                  </span>
+                ) : (
+                  <span className="text-slate-400">—</span>
+                )}
+              </div>
+              <div className="text-[11px] text-slate-400">
+                {activeMethod === 'hard-cutoff' ? (
+                  <>Cap: {params.fsBytes.toLocaleString()} bytes (-fs) · Audio: {params.audioKbps} kbps</>
+                ) : (
+                  <>
+                    Video: {primaryVideoKbps} kbps · Audio: {params.audioKbps} kbps
+                    {params.usesBufsize && <> · Buffer: {(params.bufsizeKb / Math.max(1, params.maxrateKbps)).toFixed(1)}s</>}
+                    {' '}· Headroom: {params.headroom}%
+                  </>
+                )}
+              </div>
+            </div>
+            {params.hasCustomOverrides && (
+              <button
+                type="button"
+                onClick={resetRateControlDefaults}
+                className="rounded-lg bg-white/5 px-2.5 py-1 text-[11px] font-medium text-violet-300 ring-1 ring-white/10 hover:bg-white/10 cursor-pointer"
+              >
+                Reset defaults
+              </button>
+            )}
+          </div>
+
+          {params.audioExceedsBudget && activeMethod !== 'hard-cutoff' && (
+            <p className="mb-3 rounded-lg bg-amber-500/10 px-3 py-2 text-left text-xs text-amber-200 ring-1 ring-amber-400/25">
+              Audio alone ({params.audioKbps} kbps) exceeds the {params.targetMb} {params.unitLabel} target budget.
+              Lower audio bitrate, remove audio, or increase target size.
+            </p>
+          )}
+          {exceedsCap && (
+            <p className="mb-3 rounded-lg bg-amber-500/10 px-3 py-2 text-left text-xs text-amber-200 ring-1 ring-amber-400/25">
+              Current parameter edits push the estimated output over the {params.targetMb} {params.unitLabel} cap.
+            </p>
+          )}
+          {hitsFsCutoff && (
+            <p className="mb-3 rounded-lg bg-amber-500/10 px-3 py-2 text-left text-xs text-amber-200 ring-1 ring-amber-400/25">
+              Estimated CRF output reaches the -fs cutoff, so the ending of the video may be truncated.
+            </p>
+          )}
+
+          <div className="grid grid-cols-1 gap-3 pb-2 sm:grid-cols-2">
+            {activeMethod !== 'hard-cutoff' && (
+              <AutoNumberField
+                id="target_headroom"
+                label="Safety headroom (%)"
+                override={settings.videoTargetHeadroom}
+                computedDefault={params.defaultHeadroom}
+                onChange={v => set('videoTargetHeadroom', v)}
+                min="0"
+                max="50"
+                step="0.5"
+                helperText={`Container overhead & drift buffer (default ${params.defaultHeadroom}% for .${containerName}).`}
+              />
+            )}
+
+            {(activeMethod === 'crf-then-2pass' || activeMethod === '2pass-abr' || activeMethod === '1pass-abr') && (
+              <AutoNumberField
+                id="target_bitrate"
+                label="Video bitrate -b:v (kbps)"
+                override={settings.videoTargetBitrate}
+                computedDefault={params.defaultVideoBitrateKbps}
+                onChange={v => set('videoTargetBitrate', v)}
+                min="10"
+                step="50"
+                helperText={activeMethod === 'crf-then-2pass'
+                  ? 'Bitrate used if Pass 1 CRF exceeds the target cap.'
+                  : 'Target average video bitrate (no VBV cap).'}
+              />
+            )}
+
+            {(activeMethod === 'capped-crf' || activeMethod === 'strict-cbr') && (
+              <AutoNumberField
+                id="target_maxrate"
+                label={
+                  activeMethod === 'strict-cbr'
+                    ? 'CBR bitrate -b:v = -maxrate (kbps)'
+                    : encoderName === 'libsvtav1'
+                      ? 'Max bitrate mbr (kbps)'
+                      : 'Max bitrate -maxrate (kbps)'
+                }
+                override={settings.videoTargetMaxrate}
+                computedDefault={params.defaultMaxrateKbps}
+                onChange={v => set('videoTargetMaxrate', v)}
+                min="10"
+                step="50"
+                helperText={
+                  activeMethod === 'strict-cbr'
+                    ? 'Constant rate with filler padding.'
+                    : `VBV refill rate: Budget / (Duration + ${params.bufferWindowSec}s).`
+                }
+              />
+            )}
+
+            {params.usesBufsize && (
+              <>
+                <AutoNumberField
+                  id="target_bufsize"
+                  label="VBV buffer -bufsize (kb)"
+                  override={settings.videoTargetBufsize}
+                  computedDefault={params.defaultBufsizeKb}
+                  onChange={v => set('videoTargetBufsize', v)}
+                  min="50"
+                  step="100"
+                  helperText={`Bucket capacity (default ${params.bufferWindowSec}× maxrate).`}
+                />
+                <AutoNumberField
+                  id="target_vbv_init"
+                  label="Initial VBV fill (vbv-init)"
+                  override={settings.videoTargetVbvInit}
+                  computedDefault={params.defaultVbvInit}
+                  onChange={v => set('videoTargetVbvInit', v)}
+                  min="0.05"
+                  max="1"
+                  step="0.05"
+                  helperText={`Initial bucket fill before Frame 0 (default ${params.defaultVbvInit}).`}
+                />
+              </>
+            )}
+
+            {activeMethod === 'hard-cutoff' && (
+              <AutoNumberField
+                id="target_fs_mb"
+                label={`Hard cutoff -fs (${params.unitLabel})`}
+                override={settings.videoTargetFsMb}
+                computedDefault={params.defaultFsMb}
+                onChange={v => set('videoTargetFsMb', v)}
+                min="0.1"
+                step="0.5"
+                helperText={`Passes -fs ${params.fsBytes} bytes to FFmpeg.`}
+              />
+            )}
+
+            {caps.supportsRcLookahead && (
+              <AutoNumberField
+                id="target_rc_lookahead"
+                label="Lookahead (rc-lookahead)"
+                override={settings.videoTargetRcLookahead}
+                computedDefault={params.defaultRcLookahead}
+                onChange={v => set('videoTargetRcLookahead', v)}
+                min="0"
+                max="250"
+                step="5"
+                helperText="Frames inspected ahead to smooth spikes (40–50 recommended)."
+              />
+            )}
+
+            {caps.supportsQcomp && activeMethod !== 'strict-cbr' && (
+              <AutoNumberField
+                id="target_qcomp"
+                label="Quantizer curve (qcomp)"
+                override={settings.videoTargetQcomp}
+                computedDefault={params.defaultQcomp}
+                onChange={v => set('videoTargetQcomp', v)}
+                min="0"
+                max="1"
+                step="0.05"
+                helperText="Bit allocation curve (0.60 default; higher favors complex scenes)."
+              />
+            )}
+
+            {caps.supportsGop && (
+              <AutoNumberField
+                id="target_gop"
+                label="Keyframe interval -g (frames)"
+                override={settings.videoTargetGop}
+                computedDefault={params.defaultGop}
+                onChange={v => set('videoTargetGop', v)}
+                min="1"
+                step="10"
+                helperText="Longer GOPs (240–300 frames) save bits on VOD uploads."
+              />
+            )}
+          </div>
+
+          {advice && <SettingNote>{advice}</SettingNote>}
+        </Subsection>
+      ) : (
+        <SettingNote>Enter a target file size greater than 0.</SettingNote>
+      )}
+    </>
+  );
+};
+
+export default TargetSizeSettings;

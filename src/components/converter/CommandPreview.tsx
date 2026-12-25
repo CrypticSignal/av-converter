@@ -40,7 +40,15 @@ const CommandPreview = ({ command, onEditInManualMode }: CommandPreviewProps) =>
         </div>
       </div>
       <pre className="font-mono text-xs text-slate-300 whitespace-pre-wrap break-all leading-relaxed">
-        <span className="text-violet-300">$</span> {command}
+        {command.split('\n').map((line, i) => (
+          <div key={i}>
+            {line.startsWith('#') ? (
+              <span className="text-slate-500">{line}</span>
+            ) : (
+              <><span className="text-violet-300">$</span> {line}</>
+            )}
+          </div>
+        ))}
       </pre>
     </section>
   );

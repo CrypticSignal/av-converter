@@ -7,6 +7,8 @@ import LabeledSlider from '../components/ui/LabeledSlider';
 import SelectField from '../components/ui/SelectField';
 import SettingNote from '../components/ui/SettingNote';
 
+import type { SizeConstrainingMethod, TargetSizeUnit } from '../ffmpeg/targetSize';
+
 export type Codec = 'AAC' | 'AC3' | 'ALAC' | 'CAF' | 'DTS' | 'FLAC' | 'MKA' | 'MP3' | 'Opus' | 'Vorbis' | 'WAV';
 
 export type ImageFormat = 'png' | 'jpg' | 'webp' | 'gif';
@@ -63,6 +65,28 @@ export interface FormatSettings {
   videoQualityMode: 'crf' | 'size';
   /** Target output size in MB when videoQualityMode === 'size'. */
   videoTargetMb: string;
+  /** File size constraining method when videoQualityMode === 'size'. */
+  videoSizeMethod: SizeConstrainingMethod;
+  /** Size unit: 'decimal' (1 MB = 1,000,000 B, M=8000) or 'binary' (1 MiB = 1,048,576 B, M=8388.6). */
+  videoTargetUnit: TargetSizeUnit;
+  /** Safety headroom % override ('' = container-aware default). */
+  videoTargetHeadroom: string;
+  /** Target video bitrate (-b:v, kbps) override ('' = auto-calculated). */
+  videoTargetBitrate: string;
+  /** VBV -maxrate (kbps) override ('' = auto-calculated). */
+  videoTargetMaxrate: string;
+  /** VBV -bufsize (kb) override ('' = auto-calculated). */
+  videoTargetBufsize: string;
+  /** Initial VBV fill ratio (0.01..1.0) override ('' = encoder default). */
+  videoTargetVbvInit: string;
+  /** Rate-control lookahead frames (rc-lookahead) override ('' = 40). */
+  videoTargetRcLookahead: string;
+  /** Quantizer curve compression (qcomp, 0..1) override ('' = 0.6). */
+  videoTargetQcomp: string;
+  /** Keyframe interval (-g, frames) override ('' = auto VOD GOP). */
+  videoTargetGop: string;
+  /** Hard cutoff (-fs) limit override in MB/MiB ('' = videoTargetMb). */
+  videoTargetFsMb: string;
   wmaBitrate: string;
   mp2Bitrate: string;
   x264Crf: string;
@@ -117,6 +141,17 @@ export const DEFAULT_SETTINGS: FormatSettings = {
   videoHeightCustom: '',
   videoQualityMode: 'crf',
   videoTargetMb: '10',
+  videoSizeMethod: 'capped-crf',
+  videoTargetUnit: 'decimal',
+  videoTargetHeadroom: '',
+  videoTargetBitrate: '',
+  videoTargetMaxrate: '',
+  videoTargetBufsize: '',
+  videoTargetVbvInit: '',
+  videoTargetRcLookahead: '',
+  videoTargetQcomp: '',
+  videoTargetGop: '',
+  videoTargetFsMb: '',
   wmaBitrate: '192',
   mp2Bitrate: '224',
   x264Crf: '23',
