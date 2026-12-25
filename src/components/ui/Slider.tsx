@@ -12,8 +12,8 @@ export interface SliderProps<Value extends number | readonly number[]> {
   step: number;
   /** How far Page Up/Page Down and Shift+arrow keys move a handle. Defaults to ten steps. */
   largeStep?: number;
-  /** Called while dragging, with the new value and the index of the handle that moved. */
-  onChange: (value: Value, activeThumb: number) => void;
+  /** Called while dragging or using the keyboard, with the new value, active handle index, and change reason. */
+  onChange: (value: Value, activeThumb: number, reason?: string) => void;
   /** Turns a value into the text shown above a handle and read by screen readers. */
   formatValue: (value: number) => string;
   /** A visible label, shown above the slider on the left. Its handles are named after it. */
@@ -40,7 +40,7 @@ const Slider = <Value extends number | readonly number[]>({
       largeStep={largeStep}
       // Like MUI's disableSwap: a handle stops at the other one rather than passing it.
       thumbCollisionBehavior="none"
-      onValueChange={(newValue, details) => onChange(newValue as Value, details.activeThumbIndex)}
+      onValueChange={(newValue, details) => onChange(newValue as Value, details.activeThumbIndex, details.reason)}
       // A disabled <fieldset> disables the handles' inputs; this also stops dragging then.
       className={`touch-none select-none in-[fieldset:disabled]:pointer-events-none in-[fieldset:disabled]:opacity-50 ${className}`}
     >
@@ -60,7 +60,7 @@ const Slider = <Value extends number | readonly number[]>({
                 key={index}
                 aria-hidden="true"
                 style={{ left: `${pct}%` }}
-                className="pointer-events-none absolute top-1/2 h-2.5 w-0.5 -translate-x-1/2 -translate-y-1/2 rounded-full bg-cyan-300/60"
+                className="pointer-events-none absolute top-1/2 h-3 w-0.5 -translate-x-1/2 -translate-y-1/2 rounded-full bg-white/75 shadow-[0_0_2px_rgba(15,23,42,0.85)]"
               />
             );
           })}

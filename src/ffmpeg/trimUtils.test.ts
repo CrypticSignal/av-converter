@@ -4,6 +4,7 @@ import {
   formatTime,
   nearestCutPointIndex,
   parseTime,
+  selectVisibleCutPointMarks,
   snapTrimToCutPoints,
   stepCutPoint,
 } from './trimUtils';
@@ -109,5 +110,37 @@ describe('IDR cut points & snapping', () => {
     expect(snapTrimToCutPoints(single, 1.5, 2.5)).toBeNull();
     expect(stepCutPoint(single, 0, 3.5, 'start', 1)).toBeNull();
     expect(stepCutPoint(single, 0, 3.5, 'end', -1)).toBeNull();
+  });
+
+  it('keeps all cut-point marks when they fit within spacing limits', () => {
+    const points = buildCutPoints(keyframes, duration);
+    expect(selectVisibleCutPointMarks(points, duration, 60)).toEqual({
+      marks: points.map(p => p.time),
+      isThinned: false,
+    });
+  });
+
+  it('thins dense cut points to well-spaced real keyframe timestamps while preserving endpoints', () => {
+    const denseKeyframes = Array.from({ length: 200 }, (_, i) => ({ time: i * 0.2, packetIndex: i * 5 }));
+    const points = buildCutPoints(denseKeyframes, 40);
+    const { marks, isThinned } = selectVisibleCutPointMarks(points, 40, 60);
+    const pointTimes = new Set(points.map(p => p.time));
+
+    expect(isThinned).toBe(true);
+    expect(marks.length).toBeGreaterThanOrEqual(40);
+    expect(marks.length).toBeLessThanOrEqual(61);
+    expect(marks[0]).toBe(0);
+    expect(marks[marks.length - 1]).toBe(40);
+    for (const mark of marks) expect(pointTimes.has(mark)).toBe(true);
+    for (let i = 1; i < marks.length; i++) {
+      expect(marks[i] - marks[i - 1]).toBeGreaterThanOrEqual(40 / 60 - 1e-9);
+    }
+  });
+
+  it('returns empty marks for invalid duration, empty points, or maxMarks < 2', () => {
+    const points = buildCutPoints(keyframes, duration);
+    expect(selectVisibleCutPointMarks([], duration, 60)).toEqual({ marks: [], isThinned: false });
+    expect(selectVisibleCutPointMarks(points, 0, 60)).toEqual({ marks: [], isThinned: true });
+    expect(selectVisibleCutPointMarks(points, duration, 1)).toEqual({ marks: [], isThinned: true });
   });
 });

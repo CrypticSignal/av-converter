@@ -28,6 +28,7 @@ import {
   formatTime,
   nearestCutPointIndex,
   parseTime,
+  selectVisibleCutPointMarks,
   snapTrimToCutPoints,
   stepCutPoint,
 } from '../../ffmpeg/trimUtils';
@@ -38,6 +39,8 @@ export type { FallbackVideoPreviewState };
 const MIN_LENGTH = 0.1;
 /** Don't render thousands of DOM tick marks for all-intra videos (e.g. ProRes, MJPEG). */
 const MAX_VISIBLE_MARKS = 150;
+/** Minimum center-to-center pixel gap between rendered tick marks so dense keyframes stay legible. */
+const MIN_MARK_SPACING_PX = 5;
 
 export type IdrProbeState =
   | { status: 'loading'; waitingForPreview?: boolean; progress?: KeyframeProbeProgress }
@@ -126,10 +129,11 @@ interface IdrControlsProps {
   useIdrFrames: boolean;
   onUseIdrFramesChange?: (enabled: boolean) => void;
   idrProbeState: IdrProbeState | null;
+  areMarksThinned?: boolean;
 }
 
 /** Strict IDR-frame trimming toggle and probe status readout. */
-const IdrControls = ({ useIdrFrames, onUseIdrFramesChange, idrProbeState }: IdrControlsProps) => {
+const IdrControls = ({ useIdrFrames, onUseIdrFramesChange, idrProbeState, areMarksThinned = false }: IdrControlsProps) => {
   const probeResult = useIdrFrames && idrProbeState?.status === 'ready' ? idrProbeState.result : null;
   const unit = probeResult?.strictIdrChecked ? 'IDR frame' : 'keyframe';
   const loading = useIdrFrames && idrProbeState?.status === 'loading' ? idrProbeState : null;
@@ -197,6 +201,9 @@ const IdrControls = ({ useIdrFrames, onUseIdrFramesChange, idrProbeState }: IdrC
       {probeResult && probeResult.keyframes.length >= 2 && (
         <p className="mt-2 text-xs leading-relaxed text-slate-400">
           Start and end snap to exact {unit}s (or the end of the video) for frame-exact trimming without re-encoding.
+          {areMarksThinned && (
+            <> Showing a subset of markers on the slider — use ‹ and › to step one {unit} at a time.</>
+          )}
         </p>
       )}
     </div>
@@ -322,6 +329,22 @@ const MediaEditor = ({
   const [startInputDraft, setStartInputDraft] = useState<string | null>(null);
   const [endInputDraft, setEndInputDraft] = useState<string | null>(null);
   const [frameInputDraft, setFrameInputDraft] = useState<string | null>(null);
+  const [trimSliderEl, setTrimSliderEl] = useState<HTMLDivElement | null>(null);
+  const [trimSliderWidth, setTrimSliderWidth] = useState(320);
+
+  useEffect(() => {
+    if (!trimSliderEl) return;
+    const measure = () => {
+      // Subtract horizontal padding (px-2 = 16px) so spacing matches the actual track width.
+      const nextWidth = trimSliderEl.clientWidth - 16;
+      if (nextWidth > 0) setTrimSliderWidth(nextWidth);
+    };
+    measure();
+    if (typeof ResizeObserver !== 'function') return;
+    const observer = new ResizeObserver(measure);
+    observer.observe(trimSliderEl);
+    return () => observer.disconnect();
+  }, [trimSliderEl]);
 
   const duration = probedDuration ?? elementDuration;
   const naturalWidth = width ?? elementWidth;
@@ -343,10 +366,13 @@ const MediaEditor = ({
   );
   const isIdrLoading = useIdrFrames && idrProbeState?.status === 'loading';
   const isIdrActive = useIdrFrames && cutPoints.length >= 2;
-  const idrSliderMarks = useMemo(
-    () => (isIdrActive && cutPoints.length <= MAX_VISIBLE_MARKS ? cutPoints.map(point => point.time) : undefined),
-    [isIdrActive, cutPoints],
+  const maxVisibleMarks = Math.max(2, Math.min(MAX_VISIBLE_MARKS, Math.floor(trimSliderWidth / MIN_MARK_SPACING_PX)));
+  const visibleIdrMarks = useMemo(
+    () => (isIdrActive && duration ? selectVisibleCutPointMarks(cutPoints, duration, maxVisibleMarks) : null),
+    [isIdrActive, cutPoints, duration, maxVisibleMarks],
   );
+  const idrSliderMarks = visibleIdrMarks?.marks.length ? visibleIdrMarks.marks : undefined;
+  const areIdrMarksThinned = Boolean(visibleIdrMarks?.isThinned);
   const currentStartIndex = isIdrActive ? nearestCutPointIndex(cutPoints, trimStart, 0, cutPoints.length - 2) : 0;
   const currentEndIndex = isIdrActive ? nearestCutPointIndex(cutPoints, trimEnd, currentStartIndex + 1, cutPoints.length - 1) : 0;
 
@@ -740,7 +766,7 @@ const MediaEditor = ({
 
       {/* Trim slider & exact timestamp inputs (for audio & video outputs, not still images or frame capture) */}
       {mediaKind !== 'image' && !frameCaptureMode && (duration ? <>
-        <div role="group" aria-label="Part to convert" className="mt-7 mb-2 px-2">
+        <div ref={setTrimSliderEl} role="group" aria-label="Part to convert" className="mt-7 mb-2 px-2">
           <Slider
             getAriaLabel={index => (index === 0 ? 'Start' : 'End')}
             value={[trimStart, trimEnd] as const}
@@ -750,10 +776,18 @@ const MediaEditor = ({
             largeStep={effectiveTrimUnit === 'frame' && fps ? 10 / fps : duration / 10}
             marks={idrSliderMarks}
             formatValue={value => effectiveTrimUnit === 'frame' && fps ? `f ${Math.round(value * fps)}` : formatTime(value)}
-            onChange={([newStart, newEnd], activeThumb) => {
+            onChange={([newStart, newEnd], activeThumb, reason) => {
               setStartInputDraft(null);
               setEndInputDraft(null);
-              const targetTime = updateTrimRange(newStart, newEnd, activeThumb === 0 ? 'start' : 'end');
+              const side = activeThumb === 0 ? 'start' : 'end';
+              if (isIdrActive && reason === 'keyboard') {
+                const delta = side === 'start' ? newStart - trimStart : newEnd - trimEnd;
+                if (delta !== 0 && Math.abs(delta) <= sliderStep * 2) {
+                  stepIdrBoundary(side, delta > 0 ? 1 : -1);
+                  return;
+                }
+              }
+              const targetTime = updateTrimRange(newStart, newEnd, side);
               if (targetTime !== null) seekPreview(targetTime);
             }}
           />
@@ -834,6 +868,7 @@ const MediaEditor = ({
             useIdrFrames={useIdrFrames}
             onUseIdrFramesChange={onUseIdrFramesChange}
             idrProbeState={idrProbeState}
+            areMarksThinned={areIdrMarksThinned}
           />
         )}
       </> : (
