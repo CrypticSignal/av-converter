@@ -390,10 +390,10 @@ describe('video encoders', () => {
     );
     const args = result.ffmpegArgs;
     expect(result.multiPass).toBeUndefined();
-    // Section 7 math: (10 * 0.95 * 8000 - 128*60) / (60 + 2) = 1101k maxrate, 2202k bufsize
+    // Verified VBV math: (10 * 0.95 * 8000 - 128*60) / (60 + 0.75 * 2) = 1110k maxrate, 2220k bufsize
     expect(args[args.indexOf('-crf') + 1]).toBe('23');
-    expect(args[args.indexOf('-maxrate') + 1]).toBe('1101k');
-    expect(args[args.indexOf('-bufsize') + 1]).toBe('2202k');
+    expect(args[args.indexOf('-maxrate') + 1]).toBe('1110k');
+    expect(args[args.indexOf('-bufsize') + 1]).toBe('2220k');
     expect(args).not.toContain('-x264-params');
     expect(args).not.toContain('-g');
     expect(args[args.indexOf('-movflags') + 1]).toBe('+faststart');
@@ -419,7 +419,7 @@ describe('video encoders', () => {
       [],
       { start: 10, end: 70 },
     ).ffmpegArgs;
-    expect(withOptionalParams[withOptionalParams.indexOf('-x264-params') + 1]).toBe('vbv-init=0.9:rc-lookahead=10:qcomp=0.6');
+    expect(withOptionalParams[withOptionalParams.indexOf('-x264-params') + 1]).toBe('vbv-init=0.75:rc-lookahead=10:qcomp=0.6');
     expect(withOptionalParams[withOptionalParams.indexOf('-g') + 1]).toBe('250');
   });
 

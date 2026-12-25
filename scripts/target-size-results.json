@@ -1,0 +1,477 @@
+{
+  "fixtures": {
+    "ok": true,
+    "noisyBytes": 6396011,
+    "blackBytes": 9629
+  },
+  "caseResults": [
+    {
+      "category": "noisy-rate-control",
+      "name": "libx264 capped-crf (300k / 300k buf, default vbv-init 0.75)",
+      "codes": [
+        0
+      ],
+      "bytes": 219708,
+      "info": [
+        "[libx264 @ 0x1862460] 264 - core 165 - H.264/MPEG-4 AVC codec - Copyleft 2003-2025 - http://www.videolan.org/x264.html - options: cabac=0 ref=1 deblock=0:0:0 analyse=0:0 me=dia subme=0 psy=1 psy_rd=1.00:0.00 mixed_ref=0 me_range=16 chroma_me=1 trellis=0 8x8dct=0 cqm=0 deadzone=21,11 fast_pskip=1 chroma_qp_offset=0 threads=4 lookahead_threads=1 sliced_threads=0 nr=0 decimate=1 interlaced=0 bluray_compat=0 constrained_intra=0 bframes=0 weightp=0 keyint=250 keyint_min=25 scenecut=0 intra_refresh=0 rc_lookahead=0 rc=crf mbtree=0 crf=20.0 qcomp=0.60 qpmin=0 qpmax=69 qpstep=4 vbv_maxrate=300 vbv_bufsize=300 crf_max=0.0 nal_hrd=none filler=0 ip_ratio=1.40 aq=0",
+        "      CPB properties: bitrate max/min/avg: 300000/0/0 buffer size: 300000 vbv_delay: N/A",
+        "frame=  137 fps=0.0 q=37.0 size=       0KiB time=00:00:04.56 bitrate=   0.1kbits/s speed=9.13x elapsed=0:00:00.49    \r[mp4 @ 0x39cf5a0] Starting second pass: moving the moov atom to the beginning of the file"
+      ]
+    },
+    {
+      "category": "noisy-rate-control",
+      "name": "libx264 silent CBR trap (-b:v 300k -bufsize 600k without -maxrate)",
+      "codes": [
+        0
+      ],
+      "bytes": 201603,
+      "info": [
+        "[libx264 @ 0x1942600] VBV maxrate unspecified, assuming CBR",
+        "[libx264 @ 0x1942600] 264 - core 165 - H.264/MPEG-4 AVC codec - Copyleft 2003-2025 - http://www.videolan.org/x264.html - options: cabac=0 ref=1 deblock=0:0:0 analyse=0:0 me=dia subme=0 psy=1 psy_rd=1.00:0.00 mixed_ref=0 me_range=16 chroma_me=1 trellis=0 8x8dct=0 cqm=0 deadzone=21,11 fast_pskip=1 chroma_qp_offset=0 threads=4 lookahead_threads=1 sliced_threads=0 nr=0 decimate=1 interlaced=0 bluray_compat=0 constrained_intra=0 bframes=0 weightp=0 keyint=250 keyint_min=25 scenecut=0 intra_refresh=0 rc_lookahead=0 rc=cbr mbtree=0 bitrate=300 ratetol=1.0 qcomp=0.60 qpmin=0 qpmax=69 qpstep=4 vbv_maxrate=300 vbv_bufsize=600 nal_hrd=none filler=0 ip_ratio=1.40 aq=0",
+        "      CPB properties: bitrate max/min/avg: 0/0/300000 buffer size: 600000 vbv_delay: N/A"
+      ]
+    },
+    {
+      "category": "noisy-rate-control",
+      "name": "libx264 2pass-abr (300k)",
+      "codes": [
+        0,
+        0
+      ],
+      "bytes": 195954,
+      "info": [
+        "      CPB properties: bitrate max/min/avg: 0/0/300000 buffer size: 0 vbv_delay: N/A",
+        "[out#0/null @ 0x1a36ec0] video:189KiB audio:0KiB subtitle:0KiB other streams:0KiB global headers:0KiB muxing overhead: unknown",
+        "[libx264 @ 0x18623f0] 264 - core 165 - H.264/MPEG-4 AVC codec - Copyleft 2003-2025 - http://www.videolan.org/x264.html - options: cabac=0 ref=1 deblock=0:0:0 analyse=0:0 me=dia subme=0 psy=1 psy_rd=1.00:0.00 mixed_ref=0 me_range=16 chroma_me=1 trellis=0 8x8dct=0 cqm=0 deadzone=21,11 fast_pskip=1 chroma_qp_offset=0 threads=4 lookahead_threads=1 sliced_threads=0 nr=0 decimate=1 interlaced=0 bluray_compat=0 constrained_intra=0 bframes=0 weightp=0 keyint=250 keyint_min=25 scenecut=0 intra_refresh=0 rc=2pass mbtree=0 bitrate=300 ratetol=1.0 qcomp=0.60 qpmin=0 qpmax=69 qpstep=4 cplxblur=20.0 qblur=0.5 ip_ratio=1.40 aq=0",
+        "      CPB properties: bitrate max/min/avg: 0/0/300000 buffer size: 0 vbv_delay: N/A",
+        "[mp4 @ 0x39cf5a0] Starting second pass: moving the moov atom to the beginning of the file"
+      ]
+    },
+    {
+      "category": "noisy-rate-control",
+      "name": "libx265 capped-crf via -maxrate/-bufsize (300k / 600k)",
+      "codes": [
+        0
+      ],
+      "bytes": 210243,
+      "info": [
+        "x265 [warning]: Source height < 720p; disabling lookahead-slices",
+        "x265 [info]: Lookahead / bframes / badapt        : 5 / 3 / 0",
+        "x265 [info]: Rate Control / qCompress            : CRF-24.0 / 0.60",
+        "x265 [info]: VBV/HRD buffer / max-rate / init    : 600 / 300 / 0.750",
+        "      CPB properties: bitrate max/min/avg: 300000/0/0 buffer size: 600000 vbv_delay: N/A",
+        "frame=    4 fps=0.0 q=36.5 size=       0KiB time=00:00:00.06 bitrate=   5.3kbits/s speed=0.133x elapsed=0:00:00.50    \rframe=   41 fps= 41 q=39.0 size=       0KiB time=00:00:01.30 bitrate=   0.3kbits/s speed= 1.3x elapsed=0:00:01.00    \rframe=   91 fps= 61 q=40.0 size=       0KiB time=00:00:02.96 bitrate=   0.1kbits/s speed=1.97x elapsed=0:00:01.50    \rframe=  134 fps= 67 q=36.2 size=       0KiB time=00:00:04.40 bitrate=   0.1kbits/s speed= 2.2x elapsed=0:00:02.00    \r[mp4 @ 0x39d0910] Starting second pass: moving the moov atom to the beginning of the file"
+      ]
+    },
+    {
+      "category": "noisy-rate-control",
+      "name": "libx265 capped-crf with explicit vbv-init 0.9 via -rc_init_occupancy",
+      "codes": [
+        0
+      ],
+      "bytes": 221175,
+      "info": [
+        "x265 [warning]: Source height < 720p; disabling lookahead-slices",
+        "x265 [info]: Lookahead / bframes / badapt        : 5 / 3 / 0",
+        "x265 [info]: Rate Control / qCompress            : CRF-24.0 / 0.60",
+        "x265 [info]: VBV/HRD buffer / max-rate / init    : 600 / 300 / 0.900",
+        "      CPB properties: bitrate max/min/avg: 300000/0/0 buffer size: 600000 vbv_delay: N/A"
+      ]
+    },
+    {
+      "category": "noisy-rate-control",
+      "name": "libx265 2pass-abr (300k)",
+      "codes": [
+        0,
+        0
+      ],
+      "bytes": 189065,
+      "info": [
+        "x265 [warning]: Source height < 720p; disabling lookahead-slices",
+        "x265 [info]: Lookahead / bframes / badapt        : 5 / 3 / 0",
+        "x265 [info]: Rate Control / qCompress            : ABR-300 kbps / 0.60",
+        "      CPB properties: bitrate max/min/avg: 0/0/300000 buffer size: 0 vbv_delay: N/A",
+        "frame=   40 fps=0.0 q=39.0 size=N/A time=00:00:01.26 bitrate=N/A speed=2.52x elapsed=0:00:00.50    \rframe=   92 fps= 92 q=39.0 size=N/A time=00:00:03.00 bitrate=N/A speed=2.99x elapsed=0:00:01.00    \rframe=  144 fps= 96 q=39.0 size=N/A time=00:00:04.73 bitrate=N/A speed=3.15x elapsed=0:00:01.50    \r[out#0/null @ 0x39d1a10] video:188KiB audio:0KiB subtitle:0KiB other streams:0KiB global headers:0KiB muxing overhead: unknown",
+        "x265 [warning]: Source height < 720p; disabling lookahead-slices",
+        "x265 [info]: Lookahead / bframes / badapt        : 5 / 3 / 0",
+        "x265 [info]: Rate Control / qCompress            : ABR-300 kbps / 0.60",
+        "      CPB properties: bitrate max/min/avg: 0/0/300000 buffer size: 0 vbv_delay: N/A",
+        "frame=   43 fps=0.0 q=38.0 size=       0KiB time=00:00:01.36 bitrate=   0.3kbits/s speed=2.73x elapsed=0:00:00.50    \rframe=   96 fps= 96 q=39.0 size=       0KiB time=00:00:03.13 bitrate=   0.1kbits/s speed=3.13x elapsed=0:00:01.00    \r[mp4 @ 0x39d04e0] Starting second pass: moving the moov atom to the beginning of the file"
+      ]
+    },
+    {
+      "category": "noisy-rate-control",
+      "name": "libsvtav1 capped-crf via -maxrate 300k + buf-sz=1000",
+      "codes": [
+        0
+      ],
+      "bytes": 221639,
+      "info": [
+        "Svt[info]: SVT [config]: main profile\ttier (auto)\tlevel (auto)",
+        "Svt[info]: SVT [config]: width / height / fps numerator / fps denominator \t\t: 320 / 240 / 30 / 1",
+        "Svt[info]: SVT [config]: bit-depth / color format / compressed 10-bit format\t\t: 8 / YUV420 / 0",
+        "Svt[info]: SVT [config]: preset / tune / pred struct \t\t\t\t\t: 12 / PSNR / random access",
+        "Svt[info]: SVT [config]: gop size / mini-gop size / key-frame type \t\t\t: 161 / 16 / key frame",
+        "Svt[info]: SVT [config]: BRC mode / rate factor / max bitrate (kbps)\t\t\t: capped CRF / 28 / 300",
+        "      CPB properties: bitrate max/min/avg: 300000/0/0 buffer size: 300000 vbv_delay: N/A"
+      ]
+    },
+    {
+      "category": "noisy-rate-control",
+      "name": "libsvtav1 capped-crf with explicit buf-initial-sz=500",
+      "codes": [
+        0
+      ],
+      "bytes": 221639,
+      "info": [
+        "Svt[info]: SVT [config]: main profile\ttier (auto)\tlevel (auto)",
+        "Svt[info]: SVT [config]: width / height / fps numerator / fps denominator \t\t: 320 / 240 / 30 / 1",
+        "Svt[info]: SVT [config]: bit-depth / color format / compressed 10-bit format\t\t: 8 / YUV420 / 0",
+        "Svt[info]: SVT [config]: preset / tune / pred struct \t\t\t\t\t: 12 / PSNR / random access",
+        "Svt[info]: SVT [config]: gop size / mini-gop size / key-frame type \t\t\t: 161 / 16 / key frame",
+        "Svt[info]: SVT [config]: BRC mode / rate factor / max bitrate (kbps)\t\t\t: capped CRF / 28 / 300",
+        "      CPB properties: bitrate max/min/avg: 300000/0/0 buffer size: 300000 vbv_delay: N/A"
+      ]
+    },
+    {
+      "category": "noisy-rate-control",
+      "name": "libsvtav1 1pass-abr (-b:v 300k + rc=1)",
+      "codes": [
+        0
+      ],
+      "bytes": 187161,
+      "info": [
+        "Svt[info]: SVT [config]: main profile\ttier (auto)\tlevel (auto)",
+        "Svt[info]: SVT [config]: width / height / fps numerator / fps denominator \t\t: 320 / 240 / 30 / 1",
+        "Svt[info]: SVT [config]: bit-depth / color format / compressed 10-bit format\t\t: 8 / YUV420 / 0",
+        "Svt[info]: SVT [config]: preset / tune / pred struct \t\t\t\t\t: 12 / PSNR / random access",
+        "Svt[info]: SVT [config]: gop size / mini-gop size / key-frame type \t\t\t: 161 / 16 / key frame",
+        "Svt[info]: SVT [config]: BRC mode / target bitrate (kbps)\t\t\t\t: VBR / 300 ",
+        "      CPB properties: bitrate max/min/avg: 0/0/300000 buffer size: 300000 vbv_delay: N/A"
+      ]
+    },
+    {
+      "category": "noisy-rate-control",
+      "name": "libsvtav1 strict-cbr (-b:v 300k + rc=2:buf-sz=1000)",
+      "codes": [
+        0
+      ],
+      "bytes": 195680,
+      "info": [
+        "Svt[warn]: Instance 1: The low delay encoding mode is a work-in-progress project, and is only available for demos, experimentation, and further development uses and should not be used for benchmarking until fully implemented.",
+        "Svt[warn]: TPL is disabled in low delay applications.",
+        "Svt[info]: SVT [config]: main profile\ttier (auto)\tlevel (auto)",
+        "Svt[info]: SVT [config]: width / height / fps numerator / fps denominator \t\t: 320 / 240 / 30 / 1",
+        "Svt[info]: SVT [config]: bit-depth / color format / compressed 10-bit format\t\t: 8 / YUV420 / 0",
+        "Svt[info]: SVT [config]: preset / tune / pred struct \t\t\t\t\t: 12 / PSNR / low delay",
+        "Svt[info]: SVT [config]: gop size / mini-gop size / key-frame type \t\t\t: 161 / 8 / key frame",
+        "Svt[info]: SVT [config]: BRC mode / target bitrate (kbps)\t\t\t\t: CBR / 300",
+        "      CPB properties: bitrate max/min/avg: 0/0/300000 buffer size: 300000 vbv_delay: N/A"
+      ]
+    },
+    {
+      "category": "noisy-rate-control",
+      "name": "libvpx-vp9 1pass capped-crf (-crf 24 -b:v 300k -bufsize 300k)",
+      "codes": [
+        0
+      ],
+      "bytes": 293010,
+      "info": [
+        "      CPB properties: bitrate max/min/avg: 0/0/0 buffer size: 300000 vbv_delay: N/A"
+      ]
+    },
+    {
+      "category": "noisy-rate-control",
+      "name": "libvpx-vp9 1pass strict-cbr (-b:v/-minrate/-maxrate 300k -bufsize 300k)",
+      "codes": [
+        0
+      ],
+      "bytes": 210174,
+      "info": [
+        "      CPB properties: bitrate max/min/avg: 300000/300000/300000 buffer size: 300000 vbv_delay: N/A"
+      ]
+    },
+    {
+      "category": "noisy-rate-control",
+      "name": "libvpx-vp9 2pass-abr (300k)",
+      "codes": [
+        0,
+        0
+      ],
+      "bytes": 165870,
+      "info": [
+        "      CPB properties: bitrate max/min/avg: 0/0/300000 buffer size: 0 vbv_delay: N/A",
+        "frame=    0 fps=0.0 q=0.0 size=       0KiB time=N/A bitrate=N/A speed=N/A elapsed=0:00:00.50    \rframe=    0 fps=0.0 q=0.0 size=       0KiB time=N/A bitrate=N/A speed=N/A elapsed=0:00:01.00    \r[out#0/null @ 0x1a36f60] video:0KiB audio:0KiB subtitle:0KiB other streams:0KiB global headers:0KiB muxing overhead: unknown",
+        "      CPB properties: bitrate max/min/avg: 0/0/300000 buffer size: 0 vbv_delay: N/A"
+      ]
+    },
+    {
+      "category": "noisy-rate-control",
+      "name": "libvpx (VP8) 1pass capped-crf (-crf 10 -b:v 300k -bufsize 300k)",
+      "codes": [
+        0
+      ],
+      "bytes": 197823,
+      "info": [
+        "      CPB properties: bitrate max/min/avg: 0/0/0 buffer size: 300000 vbv_delay: N/A"
+      ]
+    },
+    {
+      "category": "noisy-rate-control",
+      "name": "libaom-av1 realtime capped-crf (-crf 28 -b:v 300k -bufsize 300k)",
+      "codes": [
+        0
+      ],
+      "bytes": 284159,
+      "info": [
+        "      CPB properties: bitrate max/min/avg: 0/0/0 buffer size: 300000 vbv_delay: N/A"
+      ]
+    },
+    {
+      "category": "noisy-rate-control",
+      "name": "libaom-av1 realtime strict-cbr (-b:v/-minrate/-maxrate 300k -bufsize 300k)",
+      "codes": [
+        0
+      ],
+      "bytes": 215008,
+      "info": [
+        "      CPB properties: bitrate max/min/avg: 300000/300000/300000 buffer size: 300000 vbv_delay: N/A"
+      ]
+    },
+    {
+      "category": "noisy-rate-control",
+      "name": "libx264 hard-cutoff (-fs 200000 in mp4 — checks trailer overshoot)",
+      "codes": [
+        0
+      ],
+      "bytes": 272924,
+      "info": [
+        "[libx264 @ 0x1942360] 264 - core 165 - H.264/MPEG-4 AVC codec - Copyleft 2003-2025 - http://www.videolan.org/x264.html - options: cabac=0 ref=1 deblock=0:0:0 analyse=0:0 me=dia subme=0 psy=1 psy_rd=1.00:0.00 mixed_ref=0 me_range=16 chroma_me=1 trellis=0 8x8dct=0 cqm=0 deadzone=21,11 fast_pskip=1 chroma_qp_offset=0 threads=4 lookahead_threads=1 sliced_threads=0 nr=0 decimate=1 interlaced=0 bluray_compat=0 constrained_intra=0 bframes=0 weightp=0 keyint=250 keyint_min=25 scenecut=0 intra_refresh=0 rc=crf mbtree=0 crf=20.0 qcomp=0.60 qpmin=0 qpmax=69 qpstep=4 ip_ratio=1.40 aq=0",
+        "      CPB properties: bitrate max/min/avg: 0/0/0 buffer size: 0 vbv_delay: N/A",
+        "[mp4 @ 0x39cf5a0] Starting second pass: moving the moov atom to the beginning of the file"
+      ]
+    },
+    {
+      "category": "cbr-filler-padding",
+      "name": "BLACK libx264 nal-hrd=cbr mp4",
+      "codes": [
+        0
+      ],
+      "bytes": 186156,
+      "info": [
+        "[libx264 @ 0x19439f0] 264 - core 165 - H.264/MPEG-4 AVC codec - Copyleft 2003-2025 - http://www.videolan.org/x264.html - options: cabac=0 ref=1 deblock=0:0:0 analyse=0:0 me=dia subme=0 psy=1 psy_rd=1.00:0.00 mixed_ref=0 me_range=16 chroma_me=1 trellis=0 8x8dct=0 cqm=0 deadzone=21,11 fast_pskip=1 chroma_qp_offset=0 threads=4 lookahead_threads=1 sliced_threads=0 nr=0 decimate=1 interlaced=0 bluray_compat=0 constrained_intra=0 bframes=0 weightp=0 keyint=250 keyint_min=25 scenecut=0 intra_refresh=0 rc_lookahead=0 rc=cbr mbtree=0 bitrate=300 ratetol=1.0 qcomp=0.60 qpmin=0 qpmax=69 qpstep=4 vbv_maxrate=300 vbv_bufsize=300 nal_hrd=cbr filler=1 ip_ratio=1.40 aq=0",
+        "      CPB properties: bitrate max/min/avg: 300000/0/300000 buffer size: 300000 vbv_delay: N/A"
+      ]
+    },
+    {
+      "category": "cbr-filler-padding",
+      "name": "BLACK libx265 strict-cbr=1 mp4",
+      "codes": [
+        0
+      ],
+      "bytes": 184235,
+      "info": [
+        "x265 [warning]: Source height < 720p; disabling lookahead-slices",
+        "x265 [info]: Lookahead / bframes / badapt        : 5 / 3 / 0",
+        "x265 [info]: Rate Control / qCompress            : ABR-300 kbps / 0.60",
+        "x265 [info]: VBV/HRD buffer / max-rate / init    : 300 / 300 / 0.750",
+        "      CPB properties: bitrate max/min/avg: 300000/0/300000 buffer size: 300000 vbv_delay: N/A"
+      ]
+    },
+    {
+      "category": "cbr-filler-padding",
+      "name": "BLACK libvpx-vp9 strict-cbr webm",
+      "codes": [
+        0
+      ],
+      "bytes": 4453,
+      "info": [
+        "      CPB properties: bitrate max/min/avg: 300000/300000/300000 buffer size: 300000 vbv_delay: N/A"
+      ]
+    },
+    {
+      "category": "cbr-filler-padding",
+      "name": "BLACK libaom-av1 strict-cbr webm",
+      "codes": [
+        0
+      ],
+      "bytes": 4640,
+      "info": [
+        "      CPB properties: bitrate max/min/avg: 300000/300000/300000 buffer size: 300000 vbv_delay: N/A"
+      ]
+    },
+    {
+      "category": "cbr-filler-padding",
+      "name": "BLACK libsvtav1 rc=2 webm",
+      "codes": [
+        0
+      ],
+      "bytes": 4339,
+      "info": [
+        "Svt[warn]: Instance 1: The low delay encoding mode is a work-in-progress project, and is only available for demos, experimentation, and further development uses and should not be used for benchmarking until fully implemented.",
+        "Svt[warn]: TPL is disabled in low delay applications.",
+        "Svt[info]: SVT [config]: main profile\ttier (auto)\tlevel (auto)",
+        "Svt[info]: SVT [config]: width / height / fps numerator / fps denominator \t\t: 320 / 240 / 30 / 1",
+        "Svt[info]: SVT [config]: bit-depth / color format / compressed 10-bit format\t\t: 8 / YUV420 / 0",
+        "Svt[info]: SVT [config]: preset / tune / pred struct \t\t\t\t\t: 12 / PSNR / low delay",
+        "Svt[info]: SVT [config]: gop size / mini-gop size / key-frame type \t\t\t: 161 / 8 / key frame",
+        "Svt[info]: SVT [config]: BRC mode / target bitrate (kbps)\t\t\t\t: CBR / 300",
+        "      CPB properties: bitrate max/min/avg: 0/0/300000 buffer size: 300000 vbv_delay: N/A"
+      ]
+    },
+    {
+      "category": "container-overhead",
+      "name": "libx264 CBR 300k 5s in .mp4",
+      "codes": [
+        0
+      ],
+      "bytes": 190389,
+      "info": [
+        "[libx264 @ 0x1862490] 264 - core 165 - H.264/MPEG-4 AVC codec - Copyleft 2003-2025 - http://www.videolan.org/x264.html - options: cabac=0 ref=1 deblock=0:0:0 analyse=0:0 me=dia subme=0 psy=1 psy_rd=1.00:0.00 mixed_ref=0 me_range=16 chroma_me=1 trellis=0 8x8dct=0 cqm=0 deadzone=21,11 fast_pskip=1 chroma_qp_offset=0 threads=4 lookahead_threads=1 sliced_threads=0 nr=0 decimate=1 interlaced=0 bluray_compat=0 constrained_intra=0 bframes=0 weightp=0 keyint=250 keyint_min=25 scenecut=0 intra_refresh=0 rc_lookahead=0 rc=cbr mbtree=0 bitrate=300 ratetol=1.0 qcomp=0.60 qpmin=0 qpmax=69 qpstep=4 vbv_maxrate=300 vbv_bufsize=300 nal_hrd=cbr filler=1 ip_ratio=1.40 aq=0",
+        "      CPB properties: bitrate max/min/avg: 300000/0/300000 buffer size: 300000 vbv_delay: N/A",
+        "[mp4 @ 0x39cf5a0] Starting second pass: moving the moov atom to the beginning of the file"
+      ]
+    },
+    {
+      "category": "container-overhead",
+      "name": "libx264 CBR 300k 5s in .mkv",
+      "codes": [
+        0
+      ],
+      "bytes": 191410,
+      "info": [
+        "[libx264 @ 0x1862450] 264 - core 165 - H.264/MPEG-4 AVC codec - Copyleft 2003-2025 - http://www.videolan.org/x264.html - options: cabac=0 ref=1 deblock=0:0:0 analyse=0:0 me=dia subme=0 psy=1 psy_rd=1.00:0.00 mixed_ref=0 me_range=16 chroma_me=1 trellis=0 8x8dct=0 cqm=0 deadzone=21,11 fast_pskip=1 chroma_qp_offset=0 threads=4 lookahead_threads=1 sliced_threads=0 nr=0 decimate=1 interlaced=0 bluray_compat=0 constrained_intra=0 bframes=0 weightp=0 keyint=250 keyint_min=25 scenecut=0 intra_refresh=0 rc_lookahead=0 rc=cbr mbtree=0 bitrate=300 ratetol=1.0 qcomp=0.60 qpmin=0 qpmax=69 qpstep=4 vbv_maxrate=300 vbv_bufsize=300 nal_hrd=cbr filler=1 ip_ratio=1.40 aq=0",
+        "      CPB properties: bitrate max/min/avg: 300000/0/300000 buffer size: 300000 vbv_delay: N/A"
+      ]
+    },
+    {
+      "category": "container-overhead",
+      "name": "libx264 CBR 300k 5s in .ts",
+      "codes": [
+        0
+      ],
+      "bytes": 231616,
+      "info": [
+        "      CPB properties: bitrate max/min/avg: 300000/0/300000 buffer size: 300000 vbv_delay: N/A"
+      ]
+    },
+    {
+      "category": "container-overhead",
+      "name": "libx264 CBR 300k 5s in .flv",
+      "codes": [
+        0
+      ],
+      "bytes": 191689,
+      "info": [
+        "[libx264 @ 0x1862450] 264 - core 165 - H.264/MPEG-4 AVC codec - Copyleft 2003-2025 - http://www.videolan.org/x264.html - options: cabac=0 ref=1 deblock=0:0:0 analyse=0:0 me=dia subme=0 psy=1 psy_rd=1.00:0.00 mixed_ref=0 me_range=16 chroma_me=1 trellis=0 8x8dct=0 cqm=0 deadzone=21,11 fast_pskip=1 chroma_qp_offset=0 threads=4 lookahead_threads=1 sliced_threads=0 nr=0 decimate=1 interlaced=0 bluray_compat=0 constrained_intra=0 bframes=0 weightp=0 keyint=250 keyint_min=25 scenecut=0 intra_refresh=0 rc_lookahead=0 rc=cbr mbtree=0 bitrate=300 ratetol=1.0 qcomp=0.60 qpmin=0 qpmax=69 qpstep=4 vbv_maxrate=300 vbv_bufsize=300 nal_hrd=cbr filler=1 ip_ratio=1.40 aq=0",
+        "      CPB properties: bitrate max/min/avg: 300000/0/300000 buffer size: 300000 vbv_delay: N/A"
+      ]
+    },
+    {
+      "category": "container-overhead",
+      "name": "libx264 CBR 300k 5s in .avi",
+      "codes": [
+        0
+      ],
+      "bytes": 199872,
+      "info": [
+        "      CPB properties: bitrate max/min/avg: 300000/0/300000 buffer size: 300000 vbv_delay: N/A"
+      ]
+    }
+  ],
+  "presetDefaults": {
+    "x264": {
+      "ultrafast": {
+        "rcLookahead": 0,
+        "qcomp": "0.60",
+        "keyint": 250
+      },
+      "superfast": {
+        "rcLookahead": 0,
+        "qcomp": "0.60",
+        "keyint": 250
+      },
+      "veryfast": {
+        "rcLookahead": 10,
+        "qcomp": "0.60",
+        "keyint": 250
+      },
+      "faster": {
+        "rcLookahead": 20,
+        "qcomp": "0.60",
+        "keyint": 250
+      },
+      "fast": {
+        "rcLookahead": 30,
+        "qcomp": "0.60",
+        "keyint": 250
+      },
+      "medium": {
+        "rcLookahead": 40,
+        "qcomp": "0.60",
+        "keyint": 250
+      },
+      "slow": {
+        "rcLookahead": 50,
+        "qcomp": "0.60",
+        "keyint": 250
+      },
+      "slower": {
+        "rcLookahead": 60,
+        "qcomp": "0.60",
+        "keyint": 250
+      },
+      "veryslow": {
+        "rcLookahead": 60,
+        "qcomp": "0.60",
+        "keyint": 250
+      }
+    },
+    "x265": {
+      "ultrafast": {
+        "rcLookahead": 5,
+        "qcomp": "0.60"
+      },
+      "superfast": {
+        "rcLookahead": 10,
+        "qcomp": "0.60"
+      },
+      "veryfast": {
+        "rcLookahead": 15,
+        "qcomp": "0.60"
+      },
+      "faster": {
+        "rcLookahead": 15,
+        "qcomp": "0.60"
+      },
+      "fast": {
+        "rcLookahead": 15,
+        "qcomp": "0.60"
+      },
+      "medium": {
+        "rcLookahead": 20,
+        "qcomp": "0.60"
+      },
+      "slow": {
+        "rcLookahead": 25,
+        "qcomp": "0.60"
+      },
+      "slower": {
+        "rcLookahead": 40,
+        "qcomp": "0.60"
+      },
+      "veryslow": {
+        "rcLookahead": 40,
+        "qcomp": "0.60"
+      }
+    },
+    "svtav1": [
+      "Svt[info]: SVT [config]: main profile\ttier (auto)\tlevel (auto)",
+      "Svt[info]: SVT [config]: width / height / fps numerator / fps denominator \t\t: 160 / 120 / 30 / 1",
+      "Svt[info]: SVT [config]: bit-depth / color format / compressed 10-bit format\t\t: 8 / YUV420 / 0",
+      "Svt[info]: SVT [config]: preset / tune / pred struct \t\t\t\t\t: 12 / PSNR / random access",
+      "Svt[info]: SVT [config]: gop size / mini-gop size / key-frame type \t\t\t: 161 / 16 / key frame",
+      "Svt[info]: SVT [config]: BRC mode / rate factor \t\t\t\t\t: CRF / 35 "
+    ]
+  }
+}

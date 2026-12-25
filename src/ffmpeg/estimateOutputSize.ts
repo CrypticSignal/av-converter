@@ -287,7 +287,8 @@ export const estimateOutputBytes = (input: EstimateInput): number | null => {
     });
     if (!params) return null;
 
-    return estimateTargetSizeBytes(params, clipDur, audioBytes, containerName);
+    const targetAudioBytes = Math.round((audioKbps * 1000 * Math.max(clipDur, 0.1)) / 8);
+    return estimateTargetSizeBytes(params, clipDur, targetAudioBytes, containerName);
   }
 
   // Fixed-bitrate video encoders (e.g. wmv2, h263, etc.) expose -b:v directly.

@@ -39,7 +39,7 @@ export const SIZE_CONSTRAINING_METHODS: readonly SizeMethodInfo[] = [
     label: 'Single-Pass Capped CRF (Recommended)',
     shortLabel: 'Single-Pass Capped CRF',
     passes: '1 pass',
-    description: 'Uses CRF quality with -maxrate and -bufsize VBV caps. Guarantees the size cap, avoids bloating simple clips, and runs in one pass.',
+    description: 'Uses CRF quality with bitrate & VBV caps. Avoids bloating simple clips and runs in one pass; H.264, H.265, and SVT-AV1 enforce the cap tightly, while 1-pass VP9 and libaom can overshoot on complex scenes.',
     usesCrf: true,
     usesVbv: true,
     usesTargetBitrate: false,
@@ -87,7 +87,7 @@ export const SIZE_CONSTRAINING_METHODS: readonly SizeMethodInfo[] = [
     label: 'Strict CBR',
     shortLabel: 'Strict CBR',
     passes: '1 pass',
-    description: 'Locks -b:v = -maxrate with VBV buffering and padding so bitrate stays constant. Guarantees the cap, but pads quiet scenes and lowers visual quality.',
+    description: 'Locks -b:v = -maxrate with VBV buffering. Guarantees the cap; H.264/H.265 pad quiet scenes with filler bits, while VP9, VP8, and AV1 do not pad quiet scenes.',
     usesCrf: false,
     usesVbv: true,
     usesTargetBitrate: true,
@@ -99,7 +99,7 @@ export const SIZE_CONSTRAINING_METHODS: readonly SizeMethodInfo[] = [
     label: 'Hard Cutoff (-fs)',
     shortLabel: 'Hard Cutoff (-fs)',
     passes: '1 pass',
-    description: 'Encodes with CRF and stops writing once -fs reaches the byte limit. Never exceeds the cap, but truncates the end of the video if hit.',
+    description: 'Encodes with CRF and stops writing packets once -fs reaches the byte limit (reserving margin for the container trailer). Truncates the end of the video if hit.',
     usesCrf: true,
     usesVbv: false,
     usesTargetBitrate: false,
@@ -115,11 +115,16 @@ export const SIZE_METHOD_MAP: Record<SizeConstrainingMethod, SizeMethodInfo> = O
 export interface EncoderRateControlCaps {
   /** Whether the WASM build of this encoder supports 2-pass encoding. */
   supportsTwoPass: boolean;
-  /** Whether Capped CRF uses explicit -bufsize and vbv-init (SVT-AV1 uses mbr= only in Capped CRF). */
+  /** Whether Capped CRF uses explicit VBV buffer sizing (-bufsize / buf-sz). */
   cappedCrfUsesBufsize: boolean;
-  /** Whether Strict CBR uses explicit -bufsize and vbv-init. */
+  /** Whether Strict CBR uses explicit VBV buffer sizing (-bufsize / buf-sz). */
   strictCbrUsesBufsize: boolean;
-  /** Default vbv-init ratio (0..1). */
+  /**
+   * Whether Strict CBR pads quiet scenes with filler bits to maintain exact constant bitrate
+   * (true for libx264 nal-hrd=cbr and libx265 strict-cbr=1; false for VP9, VP8, libaom, SVT-AV1).
+   */
+  strictCbrPadsFiller: boolean;
+  /** Effective default vbv-init ratio (0..1) in FFmpeg when -bufsize is set without explicit vbv-init. */
   defaultVbvInit: number;
   /** Supports rc-lookahead frames (x264 / x265). */
   supportsRcLookahead: boolean;
@@ -129,15 +134,19 @@ export interface EncoderRateControlCaps {
   defaultQcomp: number;
   /** Supports keyframe interval (-g). */
   supportsGop: boolean;
-  /** Optional note explaining encoder-specific constraints in WebAssembly. */
+  /** Optional note explaining encoder-specific 2-pass constraints in WebAssembly. */
   twoPassUnavailableReason?: string;
+  /** Optional warning when 1-pass Capped CRF (Constrained Quality) can overshoot -b:v on complex scenes. */
+  cappedCrfMayOvershoot?: string;
 }
 
 const DEFAULT_ENCODER_CAPS: EncoderRateControlCaps = {
   supportsTwoPass: true,
   cappedCrfUsesBufsize: true,
   strictCbrUsesBufsize: true,
-  defaultVbvInit: 0.9,
+  strictCbrPadsFiller: false,
+  // libavcodec/encode.c defaults rc_initial_buffer_occupancy to 3/4 of rc_buffer_size.
+  defaultVbvInit: 0.75,
   supportsRcLookahead: false,
   defaultRcLookahead: 40,
   supportsQcomp: false,
@@ -150,7 +159,9 @@ export const ENCODER_RATE_CONTROL_CAPS: Record<string, EncoderRateControlCaps> =
     supportsTwoPass: true,
     cappedCrfUsesBufsize: true,
     strictCbrUsesBufsize: true,
-    defaultVbvInit: 0.9,
+    strictCbrPadsFiller: true,
+    // FFmpeg's libavcodec/encode.c sets rc_initial_buffer_occupancy = 3/4 * rc_buffer_size when -bufsize is set.
+    defaultVbvInit: 0.75,
     supportsRcLookahead: true,
     defaultRcLookahead: 40,
     supportsQcomp: true,
@@ -161,9 +172,11 @@ export const ENCODER_RATE_CONTROL_CAPS: Record<string, EncoderRateControlCaps> =
     supportsTwoPass: true,
     cappedCrfUsesBufsize: true,
     strictCbrUsesBufsize: true,
-    defaultVbvInit: 0.9,
+    strictCbrPadsFiller: true,
+    // Passing -maxrate/-bufsize propagates to x265 with FFmpeg's 0.75 rc_initial_buffer_occupancy default.
+    defaultVbvInit: 0.75,
     supportsRcLookahead: true,
-    defaultRcLookahead: 40,
+    defaultRcLookahead: 20,
     supportsQcomp: true,
     defaultQcomp: 0.6,
     supportsGop: true,
@@ -172,18 +185,21 @@ export const ENCODER_RATE_CONTROL_CAPS: Record<string, EncoderRateControlCaps> =
     supportsTwoPass: true,
     cappedCrfUsesBufsize: true,
     strictCbrUsesBufsize: true,
-    defaultVbvInit: 0.67,
+    strictCbrPadsFiller: false,
+    defaultVbvInit: 0.75,
     supportsRcLookahead: false,
     defaultRcLookahead: 40,
     supportsQcomp: false,
     defaultQcomp: 0.6,
     supportsGop: true,
+    cappedCrfMayOvershoot: 'VP9 1-pass Constrained Quality (-crf with -b:v) can overshoot the bitrate cap on complex scenes. For a strict size limit, use CRF-First + 2-Pass Fallback, 2-Pass ABR, or Strict CBR (VP9 CBR does not pad quiet scenes).',
   },
   libvpx: {
     supportsTwoPass: true,
     cappedCrfUsesBufsize: true,
     strictCbrUsesBufsize: true,
-    defaultVbvInit: 0.67,
+    strictCbrPadsFiller: false,
+    defaultVbvInit: 0.75,
     supportsRcLookahead: false,
     defaultRcLookahead: 40,
     supportsQcomp: false,
@@ -195,26 +211,31 @@ export const ENCODER_RATE_CONTROL_CAPS: Record<string, EncoderRateControlCaps> =
     supportsTwoPass: false,
     cappedCrfUsesBufsize: true,
     strictCbrUsesBufsize: true,
-    defaultVbvInit: 0.67,
+    strictCbrPadsFiller: false,
+    defaultVbvInit: 0.75,
     supportsRcLookahead: false,
     defaultRcLookahead: 40,
     supportsQcomp: false,
     defaultQcomp: 0.6,
     supportsGop: true,
     twoPassUnavailableReason: 'AV1 (libaom) is built in realtime mode in the browser, so 2-pass methods are unavailable.',
+    cappedCrfMayOvershoot: 'AV1 (libaom) realtime 1-pass Constrained Quality can overshoot -b:v on complex scenes. For a strict size limit, use Strict CBR (libaom CBR does not pad quiet scenes) or Hard Cutoff (-fs).',
   },
   libsvtav1: {
     // Vendored SVT-AV1 v1.2.1 does not support FFmpeg -pass 1/2.
     supportsTwoPass: false,
-    cappedCrfUsesBufsize: false,
+    // SVT-AV1 v1.2.1 uses maximum_buffer_size_ms (buf-sz) in both Capped CRF (mbr) and CBR (rc=2).
+    cappedCrfUsesBufsize: true,
     strictCbrUsesBufsize: true,
+    strictCbrPadsFiller: false,
+    // libsvtav1 ignores FFmpeg's rc_initial_buffer_occupancy and defaults buf-initial-sz to 90% of buf-sz.
     defaultVbvInit: 0.9,
     supportsRcLookahead: false,
     defaultRcLookahead: 40,
     supportsQcomp: false,
     defaultQcomp: 0.6,
     supportsGop: true,
-    twoPassUnavailableReason: 'This browser build of SVT-AV1 supports single-pass methods (Capped CRF via mbr, ABR, Strict CBR, and -fs).',
+    twoPassUnavailableReason: 'This browser build of SVT-AV1 supports single-pass methods (Capped CRF via -maxrate/buf-sz, ABR, Strict CBR, and -fs).',
   },
 };
 
@@ -236,25 +257,28 @@ export const resolveSizeMethod = (
   return valid;
 };
 
-/** Bytes per MB and kbps·s/MB multiplier M from Section 1 ("8000 vs 8388.6"). */
+/** Bytes per MB and kbps·s/MB multiplier M (decimal MB: 8000, binary MiB: 8388.608). */
 export const unitFactors = (unit: TargetSizeUnit): { bytesPerMb: number; multiplierM: number; unitLabel: string } =>
   unit === 'binary'
     ? { bytesPerMb: 1_048_576, multiplierM: (1_048_576 * 8) / 1000, unitLabel: 'MiB' }
     : { bytesPerMb: 1_000_000, multiplierM: 8000, unitLabel: 'MB' };
 
-/** Container-aware default safety headroom (%) from Sections 1 & 2. */
+/**
+ * Container-aware default safety headroom (%) verified against vendored FFmpeg muxers.
+ * Always exceeds `typicalContainerOverhead(container)` so default parameters stay safely under target size.
+ */
 export const defaultHeadroomPercent = (container: Container): number => {
-  if (container === 'ts') return 10;
+  if (container === 'ts') return 15;
+  if (container === 'avi') return 6;
   return 5;
 };
 
-/** Typical container muxing overhead fraction from Section 2, used for file size estimation. */
+/** Typical container muxing overhead fraction verified against vendored FFmpeg muxers. */
 export const typicalContainerOverhead = (container: Container): number => {
-  if (container === 'ts') return 0.08;
-  if (container === 'avi') return 0.02;
-  if (container === 'ogv') return 0.015;
-  if (container === 'flv') return 0.01;
-  return 0.008;
+  if (container === 'ts') return 0.12;
+  if (container === 'avi') return 0.03;
+  if (container === 'flv' || container === 'ogv') return 0.02;
+  return 0.01;
 };
 
 /** Recommended VBV buffer window B (seconds) from Section 6. */
@@ -419,9 +443,10 @@ export interface ResolvedTargetSizeParams {
   bufsizeKb: number;
   /** Whether explicit vbv-init / -rc_init_occupancy is enabled (omitted by default). */
   vbvInitEnabled: boolean;
-  /** Native encoder default vbv-init (0.01..1.0), and effective value when enabled (undefined when disabled). */
+  /** Effective default vbv-init (0.01..1.0), explicit override when enabled (undefined when omitted), and active fill ratio used in VBV math. */
   defaultVbvInit: number;
   vbvInit: number | undefined;
+  effectiveVbvInit: number;
   /** Whether explicit rc-lookahead is enabled (omitted by default). */
   rcLookaheadEnabled: boolean;
   /** Native preset default rc-lookahead (frames, x264/x265), and effective value when enabled. */
@@ -443,6 +468,8 @@ export interface ResolvedTargetSizeParams {
   fsBytes: number;
   /** Whether VBV bufsize & vbv-init apply to this encoder + method. */
   usesBufsize: boolean;
+  /** Whether Strict CBR pads quiet scenes with filler bits (libx264/libx265) vs capping without padding. */
+  strictCbrPadsFiller: boolean;
   /** Whether the user has manually overridden any auto-computed parameter. */
   hasCustomOverrides: boolean;
 }
@@ -472,37 +499,16 @@ export const resolveTargetSizeParams = ({
   const parsedHeadroom = parseOptionalNonNegative(settings.videoTargetHeadroom);
   const headroom = parsedHeadroom !== undefined ? Math.min(50, parsedHeadroom) : defaultHeadroom;
 
+  const dur = Math.max(clipDurationSec, 0.1);
   const usableTotalKb = targetMb * (1 - headroom / 100) * multiplierM;
-  const audioKb = audioKbps * clipDurationSec;
+  const audioKb = audioKbps * dur;
   const rawVideoBudgetKb = usableTotalKb - audioKb;
   const audioExceedsBudget = rawVideoBudgetKb <= 0;
   const videoBudgetKb = Math.max(0, rawVideoBudgetKb);
 
-  const dur = Math.max(clipDurationSec, 0.1);
   const bufferWindowSec = defaultBufferWindowSec(dur, method);
-
-  const defaultVideoBitrateKbps = Math.max(50, Math.floor(videoBudgetKb / dur));
-  const videoBitrateOverride = parseOptionalPositive(settings.videoTargetBitrate);
-  const videoBitrateKbps = videoBitrateOverride !== undefined
-    ? Math.max(10, Math.round(videoBitrateOverride))
-    : defaultVideoBitrateKbps;
-
-  // Section 1: Capped CRF includes buffer window B in denominator so draining initial VBV reserve cannot overshoot.
-  // Strict CBR locks -maxrate = -b:v.
-  const defaultMaxrateKbps = method === 'strict-cbr'
-    ? defaultVideoBitrateKbps
-    : Math.max(50, Math.floor(videoBudgetKb / (dur + bufferWindowSec)));
-  const maxrateOverride = parseOptionalPositive(settings.videoTargetMaxrate);
-  const maxrateKbps = maxrateOverride !== undefined
-    ? Math.max(10, Math.round(maxrateOverride))
-    : defaultMaxrateKbps;
-
-  // Section 6: bufsize = maxrate * B; automatically tracks edited maxrate when bufsize itself isn't overridden.
-  const defaultBufsizeKb = Math.max(50, Math.round(maxrateKbps * bufferWindowSec));
-  const bufsizeOverride = parseOptionalPositive(settings.videoTargetBufsize);
-  const bufsizeKb = bufsizeOverride !== undefined
-    ? Math.max(10, Math.round(bufsizeOverride))
-    : defaultBufsizeKb;
+  const usesBufsize = (method === 'capped-crf' && caps.cappedCrfUsesBufsize)
+    || (method === 'strict-cbr' && caps.strictCbrUsesBufsize);
 
   const vbvInitEnabled = Boolean(settings.videoTargetVbvInitEnabled);
   const defaultVbvInit = caps.defaultVbvInit;
@@ -510,6 +516,35 @@ export const resolveTargetSizeParams = ({
   const vbvInit = vbvInitEnabled
     ? (vbvInitOverride !== undefined ? Math.max(0.01, Math.min(1, Math.round(vbvInitOverride * 100) / 100)) : defaultVbvInit)
     : undefined;
+  const effectiveVbvInit = vbvInit ?? defaultVbvInit;
+
+  const defaultVideoBitrateKbps = Math.max(10, Math.floor(videoBudgetKb / dur));
+  const videoBitrateOverride = parseOptionalPositive(settings.videoTargetBitrate);
+  const videoBitrateKbps = videoBitrateOverride !== undefined
+    ? Math.max(10, Math.round(videoBitrateOverride))
+    : defaultVideoBitrateKbps;
+
+  // Leaky-bucket VBV allows up to (vbvInit * bufsize) + (maxrate * dur) video bits.
+  // With bufsize = maxrate * B, dividing by (dur + vbvInit * B) guarantees the cap cannot exceed videoBudgetKb.
+  // Filler-padded Strict CBR (libx264/libx265) holds stream bitrate at maxrate * dur; non-filler CBR
+  // (VP9/VP8/AV1) can still drain its initial VBV reserve on complex clips, so it reserves vbvInit * B too.
+  const vbvReserveSec = usesBufsize && !(method === 'strict-cbr' && caps.strictCbrPadsFiller)
+    ? Math.max(defaultVbvInit, effectiveVbvInit) * bufferWindowSec
+    : 0;
+  const defaultMaxrateKbps = method === 'strict-cbr' && caps.strictCbrPadsFiller
+    ? defaultVideoBitrateKbps
+    : Math.max(10, Math.floor(videoBudgetKb / (dur + vbvReserveSec)));
+  const maxrateOverride = parseOptionalPositive(settings.videoTargetMaxrate);
+  const maxrateKbps = maxrateOverride !== undefined
+    ? Math.max(10, Math.round(maxrateOverride))
+    : defaultMaxrateKbps;
+
+  // bufsize = maxrate * B (floored so default VBV ceiling never rounds above the video budget).
+  const defaultBufsizeKb = Math.max(10, Math.floor(maxrateKbps * bufferWindowSec));
+  const bufsizeOverride = parseOptionalPositive(settings.videoTargetBufsize);
+  const bufsizeKb = bufsizeOverride !== undefined
+    ? Math.max(10, Math.round(bufsizeOverride))
+    : defaultBufsizeKb;
 
   const rcLookaheadEnabled = Boolean(settings.videoTargetRcLookaheadEnabled);
   const defaultRcLookahead = defaultRcLookaheadFrames(encoderName, settings);
@@ -532,13 +567,13 @@ export const resolveTargetSizeParams = ({
     ? (gopOverride !== undefined ? Math.max(1, Math.round(gopOverride)) : defaultGop)
     : undefined;
 
-  const defaultFsMb = targetMb;
+  // FFmpeg's -fs stops muxing new packets once written bytes >= limit, then writes the container trailer
+  // (e.g. MP4 moov atom), so reserve a small container margin to keep the final file under targetMb.
+  const fsMargin = Math.min(0.15, typicalContainerOverhead(container) + 0.01);
+  const defaultFsMb = Math.max(0.05, Math.floor(targetMb * (1 - fsMargin) * 100) / 100);
   const fsMbOverride = parseOptionalPositive(settings.videoTargetFsMb);
   const fsMb = fsMbOverride !== undefined ? fsMbOverride : defaultFsMb;
   const fsBytes = Math.max(1024, Math.round(fsMb * bytesPerMb));
-
-  const usesBufsize = (method === 'capped-crf' && caps.cappedCrfUsesBufsize)
-    || (method === 'strict-cbr' && caps.strictCbrUsesBufsize);
 
   const hasCustomOverrides = Boolean(
     settings.videoTargetHeadroom.trim()
@@ -580,6 +615,7 @@ export const resolveTargetSizeParams = ({
     vbvInitEnabled,
     defaultVbvInit,
     vbvInit,
+    effectiveVbvInit,
     rcLookaheadEnabled,
     defaultRcLookahead,
     rcLookahead,
@@ -593,6 +629,7 @@ export const resolveTargetSizeParams = ({
     fsMb,
     fsBytes,
     usesBufsize,
+    strictCbrPadsFiller: caps.strictCbrPadsFiller,
     hasCustomOverrides,
   };
 };
@@ -708,20 +745,41 @@ export const applyTargetSizeToEncoderArgs = (
       return args;
     }
     if (encoderName === 'libx265') {
-      let args = [...baseEncoderArgs, ...gopArgs];
-      args = mergeColonParams(args, '-x265-params', [
-        `vbv-maxrate=${params.maxrateKbps}`,
-        `vbv-bufsize=${params.bufsizeKb}`,
-        ...optionalX26xEntries(params, { includeVbvInit: true, includeQcomp: true }),
-      ]);
+      // Passing -maxrate and -bufsize directly propagates to x265 AND populates FFmpeg CPB metadata.
+      // When vbv-init is enabled, use -rc_init_occupancy (>1000 bits) so even 0.9 isn't overwritten by libx265.c's 0.75 fallback.
+      const occBits = params.vbvInit !== undefined ? Math.round(params.vbvInit * params.bufsizeKb * 1000) : 0;
+      const useRcInitOcc = params.vbvInit !== undefined && occBits > 1000;
+      let args = [
+        ...baseEncoderArgs,
+        '-maxrate', `${params.maxrateKbps}k`,
+        '-bufsize', `${params.bufsizeKb}k`,
+        ...(useRcInitOcc ? ['-rc_init_occupancy', String(occBits)] : []),
+        ...gopArgs,
+      ];
+      args = mergeColonParams(args, '-x265-params', optionalX26xEntries(params, {
+        includeVbvInit: params.vbvInit !== undefined && !useRcInitOcc,
+        includeQcomp: true,
+      }));
       return args;
     }
     if (encoderName === 'libsvtav1') {
-      let args = [...baseEncoderArgs, ...gopArgs];
-      args = mergeColonParams(args, '-svtav1-params', [`mbr=${params.maxrateKbps}`]);
+      // libsvtav1 maps -maxrate -> mbr and parses buf-sz / buf-initial-sz (clamped to 20..10000 ms).
+      const bufMs = Math.max(20, Math.min(10_000, Math.round((params.bufsizeKb / Math.max(1, params.maxrateKbps)) * 1000)));
+      const svtEntries = [`buf-sz=${bufMs}`];
+      if (params.vbvInit !== undefined) {
+        const initMs = Math.max(20, Math.min(bufMs, Math.round(bufMs * params.vbvInit)));
+        svtEntries.push(`buf-initial-sz=${initMs}`);
+      }
+      let args = [
+        ...baseEncoderArgs,
+        '-maxrate', `${params.maxrateKbps}k`,
+        ...gopArgs,
+      ];
+      args = mergeColonParams(args, '-svtav1-params', svtEntries);
       return args;
     }
-    // VP9 / VP8 / libaom-av1: Constrained Quality uses -crf + -b:v <maxrate>k + VBV flags.
+    // VP9 / VP8 / libaom-av1: 1-pass Constrained Quality uses -crf + -b:v <cap>k + -bufsize.
+    // Note: -maxrate is omitted because libvpxenc.c / libaomenc.c only use it for 2-pass maxsection_pct.
     const stripped = stripFlags(baseEncoderArgs, new Set(['-b:v']));
     const initOccupancyArgs = params.vbvInit !== undefined
       ? ['-rc_init_occupancy', String(Math.max(1000, Math.round(params.vbvInit * params.bufsizeKb * 1000)))]
@@ -729,14 +787,13 @@ export const applyTargetSizeToEncoderArgs = (
     return [
       ...stripped,
       '-b:v', `${params.maxrateKbps}k`,
-      '-maxrate', `${params.maxrateKbps}k`,
       '-bufsize', `${params.bufsizeKb}k`,
       ...initOccupancyArgs,
       ...gopArgs,
     ];
   }
 
-  // Strict CBR: -b:v = -maxrate + VBV buffer + padding.
+  // Strict CBR: -b:v = -maxrate + VBV buffer (with filler padding on x264/x265).
   if (variant === 'strict-cbr') {
     const stripped = stripFlags(baseEncoderArgs, new Set(['-crf', '-b:v']));
     const rateKbps = params.maxrateKbps;
@@ -756,12 +813,19 @@ export const applyTargetSizeToEncoderArgs = (
       return args;
     }
     if (encoderName === 'libx265') {
-      let args = ['-b:v', `${rateKbps}k`, ...stripped, ...gopArgs];
+      const occBits = params.vbvInit !== undefined ? Math.round(params.vbvInit * params.bufsizeKb * 1000) : 0;
+      const useRcInitOcc = params.vbvInit !== undefined && occBits > 1000;
+      let args = [
+        '-b:v', `${rateKbps}k`,
+        '-maxrate', `${rateKbps}k`,
+        '-bufsize', `${params.bufsizeKb}k`,
+        ...(useRcInitOcc ? ['-rc_init_occupancy', String(occBits)] : []),
+        ...stripped,
+        ...gopArgs,
+      ];
       args = mergeColonParams(args, '-x265-params', [
-        `vbv-maxrate=${rateKbps}`,
-        `vbv-bufsize=${params.bufsizeKb}`,
         'strict-cbr=1',
-        ...optionalX26xEntries(params, { includeVbvInit: true }),
+        ...optionalX26xEntries(params, { includeVbvInit: params.vbvInit !== undefined && !useRcInitOcc }),
       ]);
       return args;
     }
@@ -819,7 +883,7 @@ export const applyTargetSizeToEncoderArgs = (
 };
 
 /**
- * Estimate the maximum video bytes allowed by VBV leaky bucket math (Section 6):
+ * Estimate the maximum video bytes allowed by VBV leaky bucket math:
  *   Max bits over T seconds = (vbvInit * bufsize) + (maxrate * T)
  */
 export const vbvMaxVideoBytes = (
@@ -851,7 +915,7 @@ export const estimateTargetSizeBytes = (
     const capVideoBytes = vbvMaxVideoBytes(
       params.maxrateKbps,
       params.bufsizeKb,
-      params.vbvInit ?? params.defaultVbvInit,
+      params.effectiveVbvInit,
       dur,
       params.usesBufsize,
     );
@@ -859,13 +923,17 @@ export const estimateTargetSizeBytes = (
   }
 
   if (params.method === 'strict-cbr') {
-    // Strict CBR pads quiet scenes to maintain a constant stream bitrate equal to -b:v = -maxrate.
-    const cbrVideoBytes = Math.round((params.maxrateKbps * 1000 * dur) / 8);
+    // Filler-padded CBR (x264/x265) holds stream bitrate at maxrate * dur; non-filler CBR
+    // (VP9/VP8/AV1) can drain its initial VBV reserve on complex clips.
+    const cbrVideoBytes = params.strictCbrPadsFiller
+      ? Math.round((params.maxrateKbps * 1000 * dur) / 8)
+      : vbvMaxVideoBytes(params.maxrateKbps, params.bufsizeKb, params.effectiveVbvInit, dur, params.usesBufsize);
     return Math.max(2048, Math.round((cbrVideoBytes + audioBytes) * overhead));
   }
 
   if (params.method === 'hard-cutoff') {
-    return Math.max(2048, params.fsBytes);
+    // FFmpeg writes the container trailer after -fs stops new packets, adding container overhead.
+    return Math.max(2048, Math.round(params.fsBytes * overhead));
   }
 
   // 2pass-abr, 1pass-abr, and crf-then-2pass (2-pass ABR fallback budget)
