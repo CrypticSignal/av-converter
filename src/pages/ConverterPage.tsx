@@ -142,8 +142,22 @@ const ConverterPage = (): React.JSX.Element => {
   } = useConversion({ ffmpegRef, getFFmpeg, terminateWorker });
 
   const {
+    probeState,
+    mediaInfo,
+    idrProbeState,
+    probedDurationRef,
+    resetProbe,
+    cancelIdrProbe,
+    waitForIdrProbe,
+    probeMediaFile,
+    probeIdrKeyframes,
+    decodeHeifImage,
+  } = useMediaProbe({ ffmpegRef, getFFmpeg });
+
+  const {
     fallbackPreview,
     isPreviewRunning,
+    waitForPreview,
     hasPendingPreview,
     startFallbackPreview,
     abortPreview,
@@ -161,18 +175,8 @@ const ConverterPage = (): React.JSX.Element => {
     isConvertingRef,
     isManualModeRef,
     isEditorVisibleRef,
+    waitForIdrProbe,
   });
-
-  const {
-    probeState,
-    mediaInfo,
-    idrProbeState,
-    probedDurationRef,
-    resetProbe,
-    probeMediaFile,
-    probeIdrKeyframes,
-    decodeHeifImage,
-  } = useMediaProbe({ ffmpegRef, getFFmpeg });
 
   // Tear down any active preview and worker when leaving the page.
   useEffect(() => {
@@ -354,6 +358,7 @@ const ConverterPage = (): React.JSX.Element => {
     setManualCommandInput(extractManualTail(commandPreview.args, inputFile.name));
     isManualModeRef.current = true;
     setIsManualMode(true);
+    if (idrProbeState?.status === 'loading' && idrProbeState.waitingForPreview) cancelIdrProbe();
     if (isPreviewRunning()) void abortPreview({ status: 'cancelled' });
   };
 
@@ -369,6 +374,7 @@ const ConverterPage = (): React.JSX.Element => {
     useIdrFramesRef.current = enabled;
     setUseIdrFrames(enabled);
     if (!enabled) {
+      if (idrProbeState?.status === 'loading' && idrProbeState.waitingForPreview) cancelIdrProbe();
       setTrim(current => (current ? { start: current.start, end: current.end } : null));
       return;
     }
@@ -389,7 +395,7 @@ const ConverterPage = (): React.JSX.Element => {
     probeIdrKeyframes({
       file: inputFile,
       codecHint: videoStream?.codec,
-      beforeProbe: isPreviewRunning() ? () => abortPreview({ status: 'cancelled' }) : undefined,
+      waitForPreview: isPreviewRunning() ? waitForPreview : undefined,
       onReady: result => {
         if (!useIdrFramesRef.current) return;
         setTrim(current => {
@@ -484,6 +490,7 @@ const ConverterPage = (): React.JSX.Element => {
       return;
     }
 
+    if (idrProbeState?.status === 'loading') cancelIdrProbe();
     const shouldAbortPreview = hasPendingPreview();
     startConversion({
       file: inputFile,
@@ -545,7 +552,10 @@ const ConverterPage = (): React.JSX.Element => {
                     const enabled = event.target.checked;
                     isManualModeRef.current = enabled;
                     setIsManualMode(enabled);
-                    if (enabled && isPreviewRunning()) void abortPreview({ status: 'cancelled' });
+                    if (enabled) {
+                      if (idrProbeState?.status === 'loading' && idrProbeState.waitingForPreview) cancelIdrProbe();
+                      if (isPreviewRunning()) void abortPreview({ status: 'cancelled' });
+                    }
                   }}
                 />
                 Write my own FFmpeg command

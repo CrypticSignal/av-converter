@@ -21,14 +21,28 @@ export const useMediaProbe = ({ ffmpegRef, getFFmpeg }: UseMediaProbeOptions) =>
 
   const fileProbeTokenRef = useRef<object | null>(null);
   const idrProbeTokenRef = useRef<object | null>(null);
+  const idrProbeJobRef = useRef<Promise<void> | null>(null);
   const probedDurationRef = useRef<number | undefined>(undefined);
 
   const resetProbe = useCallback(() => {
     fileProbeTokenRef.current = null;
     idrProbeTokenRef.current = null;
+    idrProbeJobRef.current = null;
     probedDurationRef.current = undefined;
     setProbeState(null);
     setIdrProbeState(null);
+  }, []);
+
+  /** Cancel a queued or in-flight IDR probe (e.g. unchecked while waiting, or starting conversion). */
+  const cancelIdrProbe = useCallback(() => {
+    idrProbeTokenRef.current = null;
+    setIdrProbeState(previous => (previous?.status === 'loading' ? null : previous));
+  }, []);
+
+  /** Wait for any actively running IDR probe to finish before starting another FFmpeg command. */
+  const waitForIdrProbe = useCallback(async () => {
+    const activeJob = idrProbeJobRef.current;
+    if (activeJob) await activeJob;
   }, []);
 
   /** Preload FFmpeg and probe `targetFile`'s duration, container, and streams. */
@@ -62,22 +76,30 @@ export const useMediaProbe = ({ ffmpegRef, getFFmpeg }: UseMediaProbeOptions) =>
     );
   }, [ffmpegRef, getFFmpeg]);
 
-  /** Lazily probe strict IDR frames for lossless video trimming. */
+  /** Lazily probe strict IDR frames for lossless video trimming, queuing after any active preview. */
   const probeIdrKeyframes = useCallback((options: {
     file: File;
     codecHint?: string;
-    beforeProbe?: () => Promise<void>;
+    waitForPreview?: () => Promise<void>;
     onReady?: (result: KeyframeProbeResult) => void;
   }) => {
     const token = {};
     idrProbeTokenRef.current = token;
-    setIdrProbeState({ status: 'loading', progress: { phase: 'packets' } });
+    const waitingForPreview = Boolean(options.waitForPreview);
+    setIdrProbeState(
+      waitingForPreview
+        ? { status: 'loading', waitingForPreview: true }
+        : { status: 'loading', progress: { phase: 'packets' } },
+    );
     void (async () => {
-      if (options.beforeProbe) await options.beforeProbe();
-      if (idrProbeTokenRef.current !== token) return;
+      if (options.waitForPreview) {
+        await options.waitForPreview();
+        if (idrProbeTokenRef.current !== token) return;
+        setIdrProbeState({ status: 'loading', progress: { phase: 'packets' } });
+      }
       const instance = getFFmpeg();
       const isActive = () => idrProbeTokenRef.current === token && ffmpegRef.current === instance;
-      probeKeyframes(instance, options.file, options.codecHint, isActive, progress => {
+      const run = probeKeyframes(instance, options.file, options.codecHint, isActive, progress => {
         if (isActive()) setIdrProbeState({ status: 'loading', progress });
       }).then(
         result => {
@@ -88,7 +110,10 @@ export const useMediaProbe = ({ ffmpegRef, getFFmpeg }: UseMediaProbeOptions) =>
         () => {
           if (isActive()) setIdrProbeState({ status: 'failed' });
         },
-      );
+      ).finally(() => {
+        if (idrProbeJobRef.current === run) idrProbeJobRef.current = null;
+      });
+      idrProbeJobRef.current = run;
     })();
   }, [ffmpegRef, getFFmpeg]);
 
@@ -113,6 +138,8 @@ export const useMediaProbe = ({ ffmpegRef, getFFmpeg }: UseMediaProbeOptions) =>
     idrProbeState,
     probedDurationRef,
     resetProbe,
+    cancelIdrProbe,
+    waitForIdrProbe,
     probeMediaFile,
     probeIdrKeyframes,
     decodeHeifImage,
