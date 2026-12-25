@@ -36,7 +36,9 @@ describe('targetSize defaults & guide math', () => {
     expect(capped.defaultVbvInit).toBe(0.9);
     expect(capped.defaultRcLookahead).toBe(40);
     expect(capped.defaultQcomp).toBe(0.6);
-    expect(capped.defaultGop).toBe(300);
+    expect(capped.gopEnabled).toBe(false);
+    expect(capped.gop).toBeUndefined();
+    expect(capped.defaultGop).toBe(250);
     expect(capped.maxBytes).toBe(10_000_000);
   });
 
@@ -73,6 +75,45 @@ describe('targetSize defaults & guide math', () => {
     })!;
     expect(longVp9.bufferWindowSec).toBe(3);
     expect(longVp9.defaultVbvInit).toBe(0.67);
+    expect(longVp9.defaultGop).toBe(128);
+  });
+
+  it('omits -g by default and defaults to each encoder\'s native GOP when enabled', () => {
+    const encoders: [string, number, number | undefined][] = [
+      ['libx264', 250, 30],
+      ['libx265', 250, 60],
+      ['libvpx-vp9', 128, 30],
+      ['libvpx', 128, 30],
+      ['libsvtav1', 120, 24],
+      ['libsvtav1', 150, undefined],
+      ['libaom-av1', 9999, 30],
+    ];
+    for (const [encoderName, expectedDefault, fps] of encoders) {
+      const disabled = resolveTargetSizeParams({
+        settings: makeSettings({ videoTargetGopEnabled: false }),
+        encoderName,
+        container: 'mkv',
+        clipDurationSec: 60,
+        audioKbps: 128,
+        fps,
+      })!;
+      expect(disabled.gop).toBeUndefined();
+      expect(disabled.defaultGop).toBe(expectedDefault);
+      const disabledArgs = applyTargetSizeToEncoderArgs(encoderName, ['-crf', '23'], disabled, 'capped-crf');
+      expect(disabledArgs).not.toContain('-g');
+
+      const enabled = resolveTargetSizeParams({
+        settings: makeSettings({ videoTargetGopEnabled: true }),
+        encoderName,
+        container: 'mkv',
+        clipDurationSec: 60,
+        audioKbps: 128,
+        fps,
+      })!;
+      expect(enabled.gop).toBe(expectedDefault);
+      const enabledArgs = applyTargetSizeToEncoderArgs(encoderName, ['-crf', '23'], enabled, 'capped-crf');
+      expect(enabledArgs[enabledArgs.indexOf('-g') + 1]).toBe(String(expectedDefault));
+    }
   });
 
   it('lets user overrides control -maxrate, -bufsize, vbv-init, rc-lookahead, qcomp, and -g, with bufsize auto-tracking maxrate', () => {
@@ -95,7 +136,8 @@ describe('targetSize defaults & guide math', () => {
         videoTargetVbvInit: '0.75',
         videoTargetRcLookahead: '50',
         videoTargetQcomp: '0.7',
-        videoTargetGop: '250',
+        videoTargetGopEnabled: true,
+        videoTargetGop: '300',
       }),
       encoderName: 'libx264',
       container: 'mp4',
@@ -108,7 +150,7 @@ describe('targetSize defaults & guide math', () => {
     expect(fullCustom.vbvInit).toBe(0.75);
     expect(fullCustom.rcLookahead).toBe(50);
     expect(fullCustom.qcomp).toBe(0.7);
-    expect(fullCustom.gop).toBe(250);
+    expect(fullCustom.gop).toBe(300);
   });
 
   it('falls back from 2-pass methods to capped-crf on single-pass-only WASM encoders', () => {

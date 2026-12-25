@@ -397,8 +397,28 @@ describe('video encoders', () => {
     expect(args[args.indexOf('-x264-params') + 1]).toContain('vbv-init=0.9');
     expect(args[args.indexOf('-x264-params') + 1]).toContain('rc-lookahead=40');
     expect(args[args.indexOf('-x264-params') + 1]).toContain('qcomp=0.6');
-    expect(args[args.indexOf('-g') + 1]).toBe('240');
+    expect(args).not.toContain('-g');
     expect(args[args.indexOf('-movflags') + 1]).toBe('+faststart');
+
+    // Enabling -g without an explicit value defaults to the encoder's native GOP (250 for libx264).
+    const withDefaultGop = createVideoArgs(
+      'in.mp4',
+      {
+        ...DEFAULT_SETTINGS,
+        outputType: 'video',
+        videoEncoder: 'libx264',
+        videoContainer: 'mp4',
+        videoQualityMode: 'size',
+        videoTargetMb: '10',
+        videoTargetGopEnabled: true,
+        aacBitrate: '128',
+      },
+      'output',
+      0,
+      [],
+      { start: 10, end: 70 },
+    ).ffmpegArgs;
+    expect(withDefaultGop[withDefaultGop.indexOf('-g') + 1]).toBe('250');
   });
 
   it('generates multi-pass plans for 2-Pass ABR and CRF-First + 2-Pass Fallback, plus 1-Pass ABR, Strict CBR, and Hard Cutoff (-fs)', () => {

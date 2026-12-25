@@ -83,7 +83,9 @@ export interface FormatSettings {
   videoTargetRcLookahead: string;
   /** Quantizer curve compression (qcomp, 0..1) override ('' = 0.6). */
   videoTargetQcomp: string;
-  /** Keyframe interval (-g, frames) override ('' = auto VOD GOP). */
+  /** Whether to pass an explicit keyframe interval (-g). False by default so FFmpeg uses the encoder's native GOP. */
+  videoTargetGopEnabled: boolean;
+  /** Keyframe interval (-g, frames) when videoTargetGopEnabled is true ('' = auto VOD GOP). */
   videoTargetGop: string;
   /** Hard cutoff (-fs) limit override in MB/MiB ('' = videoTargetMb). */
   videoTargetFsMb: string;
@@ -150,6 +152,7 @@ export const DEFAULT_SETTINGS: FormatSettings = {
   videoTargetVbvInit: '',
   videoTargetRcLookahead: '',
   videoTargetQcomp: '',
+  videoTargetGopEnabled: false,
   videoTargetGop: '',
   videoTargetFsMb: '',
   wmaBitrate: '192',

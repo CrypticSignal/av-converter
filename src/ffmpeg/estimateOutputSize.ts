@@ -294,11 +294,13 @@ export const estimateOutputBytes = (input: EstimateInput): number | null => {
         : Math.max(fileSize * durRatio * 0.88, 1024);
       const crfFactor = 2 ** ((crfSpec.ref - crfSpec.value(settings)) / 6);
       // Shorter keyframe intervals add I-frames and raise CRF bitrate; longer VOD GOPs save a few percent.
-      const gopFactor = params.gop < 120
-        ? 1 + Math.min(0.25, ((120 - params.gop) / 120) * 0.18)
-        : params.gop > 240
-          ? Math.max(0.95, 1 - ((params.gop - 240) / 600) * 0.04)
-          : 1;
+      const gopFactor = params.gop === undefined
+        ? 1
+        : params.gop < 120
+          ? 1 + Math.min(0.25, ((120 - params.gop) / 120) * 0.18)
+          : params.gop > 240
+            ? Math.max(0.95, 1 - ((params.gop - 240) / 600) * 0.04)
+            : 1;
       crfVideoBytes = Math.max(1024, Math.round(baseVideoBytes * areaRatio * fpsRatio * crfFactor * crfSpec.factor * gopFactor));
     }
 

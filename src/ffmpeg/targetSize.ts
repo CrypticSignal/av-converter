@@ -265,10 +265,16 @@ export const defaultBufferWindowSec = (clipDurationSec: number, method: SizeCons
   return 2;
 };
 
-/** Recommended VOD keyframe interval (-g, frames) from Section 6 & 8 (5–10s, 240–300 frames). */
-export const defaultGopFrames = (fps?: number): number => {
-  if (!fps || !Number.isFinite(fps) || fps <= 0) return 240;
-  return Math.max(120, Math.min(300, Math.round(fps * 10)));
+/** Native FFmpeg/encoder default keyframe interval (-g, frames) when `-g` is not specified. */
+export const defaultGopFrames = (encoderName: string, fps?: number): number => {
+  if (encoderName === 'libx264' || encoderName === 'libx265') return 250;
+  if (encoderName === 'libvpx-vp9' || encoderName === 'libvpx') return 128;
+  if (encoderName === 'libsvtav1') {
+    const rate = fps && Number.isFinite(fps) && fps > 0 ? fps : 30;
+    return Math.max(1, Math.round(rate * 5));
+  }
+  if (encoderName === 'libaom-av1') return 9999;
+  return 250;
 };
 
 const MP3_VBR_KBPS = [245, 225, 190, 175, 165, 130, 115, 100, 85, 65];
@@ -389,9 +395,11 @@ export interface ResolvedTargetSizeParams {
   /** Default and effective qcomp (0..1, x264/x265). */
   defaultQcomp: number;
   qcomp: number;
-  /** Default and effective -g keyframe interval (frames). */
+  /** Whether explicit -g keyframe interval is enabled (omitted by default). */
+  gopEnabled: boolean;
+  /** Recommended -g keyframe interval (frames) when enabled, and effective -g value (undefined when disabled). */
   defaultGop: number;
-  gop: number;
+  gop: number | undefined;
   /** Default and effective -fs limit (MB and bytes). */
   defaultFsMb: number;
   fsMb: number;
@@ -477,11 +485,12 @@ export const resolveTargetSizeParams = ({
     ? Math.max(0, Math.min(1, Math.round(qcompOverride * 100) / 100))
     : defaultQcomp;
 
-  const defaultGop = defaultGopFrames(fps);
+  const gopEnabled = Boolean(settings.videoTargetGopEnabled);
+  const defaultGop = defaultGopFrames(encoderName, fps);
   const gopOverride = parseOptionalPositive(settings.videoTargetGop);
-  const gop = gopOverride !== undefined
-    ? Math.max(1, Math.round(gopOverride))
-    : defaultGop;
+  const gop = gopEnabled
+    ? (gopOverride !== undefined ? Math.max(1, Math.round(gopOverride)) : defaultGop)
+    : undefined;
 
   const defaultFsMb = targetMb;
   const fsMbOverride = parseOptionalPositive(settings.videoTargetFsMb);
@@ -499,6 +508,7 @@ export const resolveTargetSizeParams = ({
     || settings.videoTargetVbvInit.trim()
     || settings.videoTargetRcLookahead.trim()
     || settings.videoTargetQcomp.trim()
+    || gopEnabled
     || settings.videoTargetGop.trim()
     || settings.videoTargetFsMb.trim(),
   );
@@ -530,6 +540,7 @@ export const resolveTargetSizeParams = ({
     rcLookahead,
     defaultQcomp,
     qcomp,
+    gopEnabled,
     defaultGop,
     gop,
     defaultFsMb,
@@ -603,7 +614,7 @@ export const applyTargetSizeToEncoderArgs = (
   variant: TargetSizePassVariant,
 ): string[] => {
   const caps = encoderRateControlCaps(encoderName);
-  const gopArgs = caps.supportsGop ? ['-g', String(params.gop)] : [];
+  const gopArgs = caps.supportsGop && params.gop !== undefined ? ['-g', String(params.gop)] : [];
 
   // Pure CRF (used for Pass 1 of CRF-First + 2-Pass Fallback, or Hard Cutoff -fs).
   if (variant === 'crf-pure' || variant === 'hard-cutoff') {
