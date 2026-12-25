@@ -252,6 +252,7 @@ export interface TargetSizeSettingsProps {
   audioBitrate?: number;
   outputAudioTracks?: number;
   estimatedOutputBytes?: number | null;
+  unconstrainedCrfBytes?: number | null;
 }
 
 const TargetSizeSettings = ({
@@ -265,6 +266,7 @@ const TargetSizeSettings = ({
   audioBitrate,
   outputAudioTracks,
   estimatedOutputBytes,
+  unconstrainedCrfBytes,
 }: TargetSizeSettingsProps) => {
   const encoderName = videoEncoderOf(settings);
   const containerName = videoContainerOf(settings, originalContainer);
@@ -327,9 +329,23 @@ const TargetSizeSettings = ({
   );
   const hitsFsCutoff = Boolean(
     params && activeMethod === 'hard-cutoff'
-    && estimatedOutputBytes !== null && estimatedOutputBytes !== undefined
-    && estimatedOutputBytes >= params.fsBytes,
+    && unconstrainedCrfBytes !== null && unconstrainedCrfBytes !== undefined
+    && unconstrainedCrfBytes > params.fsBytes,
   );
+  const formatPrimary = (bytes: number) =>
+    params?.unit === 'decimal' ? formatDecimalBytes(bytes) : formatBytes(bytes, 2);
+  const formatSecondary = (bytes: number) =>
+    params?.unit === 'decimal' ? formatBytes(bytes, 2) : formatDecimalBytes(bytes);
+
+  const estimateLabel = activeMethod === 'capped-crf'
+    ? 'Estimated max size (VBV cap):'
+    : activeMethod === 'strict-cbr'
+      ? 'Estimated size (CBR):'
+      : activeMethod === 'crf-then-2pass'
+        ? 'Fallback size (2-Pass ABR):'
+        : activeMethod === 'hard-cutoff'
+          ? 'Hard cutoff limit (-fs):'
+          : 'Estimated size:';
 
   return (
     <>
@@ -384,13 +400,13 @@ const TargetSizeSettings = ({
           <div className="mt-2.5 mb-3 flex flex-wrap items-center justify-between gap-2 rounded-xl bg-black/30 px-3 py-2.5 text-left text-xs ring-1 ring-white/10">
             <div className="space-y-0.5 tabular-nums">
               <div className="flex flex-wrap items-center gap-x-2 gap-y-0.5">
-                <span className="text-slate-400">Estimated size:</span>
+                <span className="text-slate-400">{estimateLabel}</span>
                 {estimatedOutputBytes !== null && estimatedOutputBytes !== undefined ? (
                   <span className={exceedsCap ? 'font-semibold text-amber-300' : 'font-semibold text-cyan-300'}>
-                    ~{params.unit === 'decimal' ? formatDecimalBytes(estimatedOutputBytes) : formatBytes(estimatedOutputBytes)}
+                    {activeMethod === 'hard-cutoff' ? '' : '~'}{formatPrimary(estimatedOutputBytes)}
                     {' '}
                     <span className="font-normal text-slate-400">
-                      ({params.unit === 'decimal' ? formatBytes(estimatedOutputBytes) : formatDecimalBytes(estimatedOutputBytes)})
+                      ({formatSecondary(estimatedOutputBytes)})
                     </span>
                   </span>
                 ) : (
@@ -408,6 +424,16 @@ const TargetSizeSettings = ({
                   </>
                 )}
               </div>
+              {methodInfo.usesCrf && unconstrainedCrfBytes !== null && unconstrainedCrfBytes !== undefined && (
+                <div className="text-[11px] text-slate-500">
+                  Unconstrained CRF est.: ~{formatPrimary(unconstrainedCrfBytes)}
+                  {activeMethod === 'capped-crf' && estimatedOutputBytes !== null && estimatedOutputBytes !== undefined && unconstrainedCrfBytes < estimatedOutputBytes
+                    ? ' (may finish smaller on simple clips)'
+                    : activeMethod === 'crf-then-2pass'
+                      ? (unconstrainedCrfBytes <= params.maxBytes ? ' (likely fits without 2-pass fallback)' : ' (likely triggers 2-pass fallback)')
+                      : ''}
+                </div>
+              )}
             </div>
             {params.hasCustomOverrides && (
               <button

@@ -63,6 +63,7 @@ export const VideoEncoderSettings = ({
   audioBitrate,
   outputAudioTracks,
   estimatedOutputBytes,
+  unconstrainedCrfBytes,
 }: Props & {
   /** The audio track picker, when the file has several audio tracks. */
   audioTrackPicker: React.ReactNode;
@@ -74,6 +75,7 @@ export const VideoEncoderSettings = ({
   audioBitrate?: number;
   outputAudioTracks?: number;
   estimatedOutputBytes?: number | null;
+  unconstrainedCrfBytes?: number | null;
 }) => {
   const encoderName = videoEncoderOf(settings);
   const encoder = VIDEO_ENCODERS[encoderName];
@@ -115,6 +117,7 @@ export const VideoEncoderSettings = ({
         audioBitrate={audioBitrate}
         outputAudioTracks={outputAudioTracks}
         estimatedOutputBytes={estimatedOutputBytes}
+        unconstrainedCrfBytes={unconstrainedCrfBytes}
       />
     ) : (
       encoder.Panel && <encoder.Panel settings={settings} set={set} />

@@ -333,7 +333,7 @@ export const resolveAudioBudgetKbps = (
   const tracks = Math.max(1, outputAudioTracks);
   if (settings.videoAudio === 'copy' && !containerInfo.noAudioCopy) {
     if (audioBitrateBps && audioBitrateBps > 0) return Math.round(audioBitrateBps / 1000);
-    return 128 * tracks;
+    return 160 * tracks;
   }
 
   const encoding = videoAudioEncodingOf(settings, originalContainer);
@@ -835,19 +835,17 @@ export const vbvMaxVideoBytes = (
 };
 
 /**
- * Estimate final output bytes for Target Size mode given the resolved parameters,
- * unconstrained CRF video estimate (when available), audio bytes, and container overhead.
+ * Estimate output bytes governed by the active Target Size rate-control parameters
+ * (-maxrate, -bufsize, vbv-init, -b:v, -fs), audio budget, and container muxing overhead.
  */
 export const estimateTargetSizeBytes = (
   params: ResolvedTargetSizeParams,
   clipDurationSec: number,
   audioBytes: number,
   container: Container,
-  crfVideoBytes: number | null,
 ): number => {
   const overhead = 1 + typicalContainerOverhead(container);
   const dur = Math.max(clipDurationSec, 0.1);
-  const abrVideoBytes = Math.round((params.videoBitrateKbps * 1000 * dur) / 8);
 
   if (params.method === 'capped-crf') {
     const capVideoBytes = vbvMaxVideoBytes(
@@ -857,34 +855,21 @@ export const estimateTargetSizeBytes = (
       dur,
       params.usesBufsize,
     );
-    const estVideoBytes = crfVideoBytes !== null ? Math.min(crfVideoBytes, capVideoBytes) : capVideoBytes;
-    return Math.max(2048, Math.round((estVideoBytes + audioBytes) * overhead));
-  }
-
-  if (params.method === 'crf-then-2pass') {
-    const crfTotal = crfVideoBytes !== null
-      ? Math.max(2048, Math.round((crfVideoBytes + audioBytes) * overhead))
-      : null;
-    if (crfTotal !== null && crfTotal <= params.maxBytes) {
-      return crfTotal;
-    }
-    return Math.max(2048, Math.round((abrVideoBytes + audioBytes) * overhead));
+    return Math.max(2048, Math.round((capVideoBytes + audioBytes) * overhead));
   }
 
   if (params.method === 'strict-cbr') {
-    // Strict CBR locks output video bitrate to -maxrate (linked to -b:v) with filler padding.
+    // Strict CBR pads quiet scenes to maintain a constant stream bitrate equal to -b:v = -maxrate.
     const cbrVideoBytes = Math.round((params.maxrateKbps * 1000 * dur) / 8);
     return Math.max(2048, Math.round((cbrVideoBytes + audioBytes) * overhead));
   }
 
   if (params.method === 'hard-cutoff') {
-    const crfTotal = crfVideoBytes !== null
-      ? Math.max(2048, Math.round((crfVideoBytes + audioBytes) * overhead))
-      : null;
-    return Math.max(2048, crfTotal !== null ? Math.min(crfTotal, params.fsBytes) : params.fsBytes);
+    return Math.max(2048, params.fsBytes);
   }
 
-  // 2pass-abr and 1pass-abr
+  // 2pass-abr, 1pass-abr, and crf-then-2pass (2-pass ABR fallback budget)
+  const abrVideoBytes = Math.round((params.videoBitrateKbps * 1000 * dur) / 8);
   return Math.max(2048, Math.round((abrVideoBytes + audioBytes) * overhead));
 };
 

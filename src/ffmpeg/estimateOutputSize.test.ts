@@ -1,6 +1,6 @@
 import { describe, expect, it } from 'vitest';
 import { DEFAULT_SETTINGS } from '../config/formats';
-import { estimateOutputBytes } from './estimateOutputSize';
+import { estimateOutputBytes, estimateUnconstrainedCrfBytes } from './estimateOutputSize';
 
 describe('estimateOutputBytes', () => {
   it('estimates audio sizes from bitrate and trim duration', () => {
@@ -29,7 +29,7 @@ describe('estimateOutputBytes', () => {
 
   it('updates target-size estimates dynamically for constraining methods and edited -maxrate, -bufsize, vbv-init, -b:v, and -fs', () => {
     const common = {
-      fileSize: 100_000_000,
+      fileSize: 4_000_000, // Small input (< 10 MB target): VBV / bitrate edits must still update the estimated size.
       codec: 'MP3' as const,
       hasVideoStream: true,
       isImageInput: false,
@@ -45,12 +45,12 @@ describe('estimateOutputBytes', () => {
       aacBitrate: '128',
     };
 
-    // Default Single-Pass Capped CRF stays safely under 10 MB decimal cap.
+    // Default Single-Pass Capped CRF reflects VBV max cap safely under 10 MB decimal cap.
     const cappedDefault = estimateOutputBytes({ ...common, settings: { ...baseSettings, videoSizeMethod: 'capped-crf' } })!;
     expect(cappedDefault).toBeGreaterThan(9_000_000);
     expect(cappedDefault).toBeLessThanOrEqual(10_000_000);
 
-    // Raising -maxrate, -bufsize, or lowering vbv-init immediately updates the estimated size.
+    // Raising -maxrate, -bufsize, or lowering vbv-init immediately updates the estimated size even on small inputs.
     const higherMaxrate = estimateOutputBytes({
       ...common,
       settings: { ...baseSettings, videoSizeMethod: 'capped-crf', videoTargetMaxrate: '1600' },
@@ -74,28 +74,38 @@ describe('estimateOutputBytes', () => {
     })!;
     expect(lowerVbvInit).toBeLessThan(cappedDefault);
 
-    // Simple clip (4 MB source -> 10 MB target): Capped CRF & CRF-First avoid bloating, while 2-Pass ABR fills the budget.
-    const simpleCapped = estimateOutputBytes({
+    // Strict CBR reflects edited CBR bitrate and stays under cap on short clips (no double-counted VBV overshoot).
+    const cbrDefault = estimateOutputBytes({ ...common, duration: 10, settings: { ...baseSettings, videoSizeMethod: 'strict-cbr' } })!;
+    expect(cbrDefault).toBeLessThanOrEqual(10_000_000);
+    const cbrHigherRate = estimateOutputBytes({
       ...common,
-      fileSize: 4_000_000,
+      duration: 10,
+      settings: { ...baseSettings, videoSizeMethod: 'strict-cbr', videoTargetMaxrate: '9000' },
+    })!;
+    expect(cbrHigherRate).toBeGreaterThan(cbrDefault);
+
+    // Secondary unconstrained CRF estimate stays below cap on simple clips.
+    const crfEst = estimateUnconstrainedCrfBytes({
+      ...common,
       settings: { ...baseSettings, videoSizeMethod: 'capped-crf' },
     })!;
-    const simple2Pass = estimateOutputBytes({
-      ...common,
-      fileSize: 4_000_000,
-      settings: { ...baseSettings, videoSizeMethod: '2pass-abr' },
-    })!;
-    expect(simpleCapped).toBeLessThan(6_000_000);
-    expect(simple2Pass).toBeGreaterThan(9_000_000);
+    expect(crfEst).toBeLessThan(6_000_000);
 
-    // Editing -b:v in 2-Pass ABR updates the estimate.
+    // Editing -b:v in 2-Pass ABR and CRF-First + 2-Pass Fallback updates the estimate.
+    const defaultAbr = estimateOutputBytes({ ...common, settings: { ...baseSettings, videoSizeMethod: '2pass-abr' } })!;
     const higherAbr = estimateOutputBytes({
       ...common,
       settings: { ...baseSettings, videoSizeMethod: '2pass-abr', videoTargetBitrate: '1800' },
     })!;
-    expect(higherAbr).toBeGreaterThan(simple2Pass);
+    expect(higherAbr).toBeGreaterThan(defaultAbr);
 
-    // Hard Cutoff (-fs) respects edited -fs cap in decimal MB.
+    const higherFallback = estimateOutputBytes({
+      ...common,
+      settings: { ...baseSettings, videoSizeMethod: 'crf-then-2pass', videoTargetBitrate: '1800' },
+    })!;
+    expect(higherFallback).toBe(higherAbr);
+
+    // Hard Cutoff (-fs) respects edited -fs cap in decimal MB even when source is smaller.
     const fsCut = estimateOutputBytes({
       ...common,
       settings: { ...baseSettings, videoSizeMethod: 'hard-cutoff', videoTargetFsMb: '6' },

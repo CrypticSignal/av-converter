@@ -19,6 +19,7 @@ import {
   estimateTargetSizeBytes,
   resolveAudioBudgetKbps,
   resolveTargetSizeParams,
+  typicalContainerOverhead,
   unitFactors,
 } from './targetSize';
 
@@ -286,25 +287,7 @@ export const estimateOutputBytes = (input: EstimateInput): number | null => {
     });
     if (!params) return null;
 
-    const crfSpec = CODEC_CRF[encoderName];
-    let crfVideoBytes: number | null = null;
-    if (fileSize > 0 && crfSpec) {
-      const baseVideoBytes = inputAudioBytes !== undefined
-        ? Math.max(fileSize * durRatio - inputAudioBytes, 1024)
-        : Math.max(fileSize * durRatio * 0.88, 1024);
-      const crfFactor = 2 ** ((crfSpec.ref - crfSpec.value(settings)) / 6);
-      // Shorter keyframe intervals add I-frames and raise CRF bitrate; longer VOD GOPs save a few percent.
-      const gopFactor = params.gop === undefined
-        ? 1
-        : params.gop < 120
-          ? 1 + Math.min(0.25, ((120 - params.gop) / 120) * 0.18)
-          : params.gop > 240
-            ? Math.max(0.95, 1 - ((params.gop - 240) / 600) * 0.04)
-            : 1;
-      crfVideoBytes = Math.max(1024, Math.round(baseVideoBytes * areaRatio * fpsRatio * crfFactor * crfSpec.factor * gopFactor));
-    }
-
-    return estimateTargetSizeBytes(params, clipDur, audioBytes, containerName, crfVideoBytes);
+    return estimateTargetSizeBytes(params, clipDur, audioBytes, containerName);
   }
 
   // Fixed-bitrate video encoders (e.g. wmv2, h263, etc.) expose -b:v directly.
@@ -342,4 +325,58 @@ export const estimateOutputBytes = (input: EstimateInput): number | null => {
   const qscale = Number(settings.videoQscale) || 3;
   const qFactor = Math.max(0.2, (5 / Math.max(1, qscale)) ** 0.8);
   return Math.max(2048, Math.round(baseVideoBytes * areaRatio * fpsRatio * qFactor * 1.3 + audioBytes));
+};
+
+/**
+ * Rough unconstrained CRF output size estimate (video + audio + container overhead),
+ * shown as secondary context alongside the VBV / bitrate cap in CRF-based target-size methods.
+ */
+export const estimateUnconstrainedCrfBytes = (input: EstimateInput): number | null => {
+  const { fileSize, settings, duration = 0, width, height, fps, trim, crop, rotate } = input;
+  if (settings.outputType !== 'video' || fileSize <= 0) return null;
+  const encoderName = videoEncoderOf(settings);
+  const crfSpec = CODEC_CRF[encoderName];
+  if (!crfSpec) return null;
+
+  const fullDur = Math.max(duration, 0);
+  const clipDur = trim && trim.end > trim.start ? Math.max(0.1, trim.end - trim.start) : fullDur;
+  const durRatio = fullDur > 0 ? Math.min(1, clipDur / fullDur) : 1;
+  const inputAudioBytes = resolveInputAudioBytes(input, clipDur, durRatio);
+  const baseVideoBytes = inputAudioBytes !== undefined
+    ? Math.max(fileSize * durRatio - inputAudioBytes, 1024)
+    : Math.max(fileSize * durRatio * 0.88, 1024);
+
+  const outDims = resolveOutputDimensions(settings, width, height, crop, rotate);
+  const areaRatio = outDims && width && height
+    ? Math.min(4, (outDims.width * outDims.height) / (width * height))
+    : 1;
+
+  let targetFps: number | undefined;
+  try {
+    targetFps = resolveVideoFps(settings, fps);
+  } catch {
+    targetFps = undefined;
+  }
+  const fpsRatio = targetFps && fps && fps > 0 ? Math.min(2, targetFps / fps) : 1;
+  const crfFactor = 2 ** ((crfSpec.ref - crfSpec.value(settings)) / 6);
+
+  const gopValue = settings.videoTargetGopEnabled ? Number(settings.videoTargetGop) : NaN;
+  const gopFactor = Number.isFinite(gopValue) && gopValue > 0
+    ? (gopValue < 120
+        ? 1 + Math.min(0.25, ((120 - gopValue) / 120) * 0.18)
+        : gopValue > 240
+          ? Math.max(0.95, 1 - ((gopValue - 240) / 600) * 0.04)
+          : 1)
+    : 1;
+
+  const videoBytes = Math.max(1024, Math.round(baseVideoBytes * areaRatio * fpsRatio * crfFactor * crfSpec.factor * gopFactor));
+  const audioBytes = clipDur > 0 ? estimateVideoAudioBytes(settings, clipDur, {
+    originalContainer: input.originalContainer,
+    hasAudioStream: input.hasAudioStream,
+    audioBitrate: input.audioBitrate,
+    outputAudioTracks: input.outputAudioTracks,
+  }) : 0;
+  const containerName = videoContainerOf(settings, input.originalContainer);
+  const overhead = 1 + typicalContainerOverhead(containerName);
+  return Math.max(2048, Math.round((videoBytes + audioBytes) * overhead));
 };
