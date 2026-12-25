@@ -304,8 +304,11 @@ const TargetSizeSettings = ({
     set('videoTargetBitrate', '');
     set('videoTargetMaxrate', '');
     set('videoTargetBufsize', '');
+    set('videoTargetVbvInitEnabled', false);
     set('videoTargetVbvInit', '');
+    set('videoTargetRcLookaheadEnabled', false);
     set('videoTargetRcLookahead', '');
+    set('videoTargetQcompEnabled', false);
     set('videoTargetQcomp', '');
     set('videoTargetGopEnabled', false);
     set('videoTargetGop', '');
@@ -508,7 +511,12 @@ const TargetSizeSettings = ({
                   min="0.05"
                   max="1"
                   step="0.05"
-                  helperText={`Initial bucket fill before Frame 0 (default ${params.defaultVbvInit}).`}
+                  enabled={settings.videoTargetVbvInitEnabled}
+                  onToggleEnabled={enabled => set('videoTargetVbvInitEnabled', enabled)}
+                  disabledText="FFmpeg default (omitted)"
+                  helperText={settings.videoTargetVbvInitEnabled
+                    ? `Initial bucket fill before Frame 0 (${encoderName} default is ${params.defaultVbvInit}).`
+                    : `Omitted by default so FFmpeg uses ${encoderName}'s native vbv-init (${params.defaultVbvInit}).`}
                 />
               </>
             )}
@@ -536,7 +544,12 @@ const TargetSizeSettings = ({
                 min="0"
                 max="250"
                 step="5"
-                helperText="Frames inspected ahead to smooth spikes (40–50 recommended)."
+                enabled={settings.videoTargetRcLookaheadEnabled}
+                onToggleEnabled={enabled => set('videoTargetRcLookaheadEnabled', enabled)}
+                disabledText="FFmpeg default (omitted)"
+                helperText={settings.videoTargetRcLookaheadEnabled
+                  ? `Preset default is ${params.defaultRcLookahead} frames; 40–50 frames helps smooth VBV spikes.`
+                  : `Omitted by default so FFmpeg uses the preset's lookahead (${params.defaultRcLookahead} frames).`}
               />
             )}
 
@@ -550,7 +563,12 @@ const TargetSizeSettings = ({
                 min="0"
                 max="1"
                 step="0.05"
-                helperText="Bit allocation curve (0.60 default; higher favors complex scenes)."
+                enabled={settings.videoTargetQcompEnabled}
+                onToggleEnabled={enabled => set('videoTargetQcompEnabled', enabled)}
+                disabledText="FFmpeg default (omitted)"
+                helperText={settings.videoTargetQcompEnabled
+                  ? `${encoderName} default is ${params.defaultQcomp}; higher favors complex scenes.`
+                  : `Omitted by default so FFmpeg uses ${encoderName}'s native qcomp (${params.defaultQcomp}).`}
               />
             )}
 

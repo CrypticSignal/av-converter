@@ -277,6 +277,37 @@ export const defaultGopFrames = (encoderName: string, fps?: number): number => {
   return 250;
 };
 
+const X264_PRESET_LOOKAHEAD: Record<string, number> = {
+  ultrafast: 0,
+  superfast: 0,
+  veryfast: 10,
+  faster: 20,
+  fast: 30,
+  medium: 40,
+  slow: 50,
+  slower: 60,
+  veryslow: 60,
+};
+
+const X265_PRESET_LOOKAHEAD: Record<string, number> = {
+  ultrafast: 5,
+  superfast: 10,
+  veryfast: 15,
+  faster: 15,
+  fast: 15,
+  medium: 20,
+  slow: 25,
+  slower: 40,
+  veryslow: 40,
+};
+
+/** Native encoder/preset default rc-lookahead frames when rc-lookahead is not specified. */
+export const defaultRcLookaheadFrames = (encoderName: string, settings: FormatSettings): number => {
+  if (encoderName === 'libx264') return X264_PRESET_LOOKAHEAD[settings.x264Preset] ?? 40;
+  if (encoderName === 'libx265') return X265_PRESET_LOOKAHEAD[settings.x265Preset] ?? 20;
+  return 40;
+};
+
 const MP3_VBR_KBPS = [245, 225, 190, 175, 165, 130, 115, 100, 85, 65];
 
 /**
@@ -386,15 +417,21 @@ export interface ResolvedTargetSizeParams {
   /** Default and effective -bufsize (kb). */
   defaultBufsizeKb: number;
   bufsizeKb: number;
-  /** Default and effective vbv-init (0.01..1.0). */
+  /** Whether explicit vbv-init / -rc_init_occupancy is enabled (omitted by default). */
+  vbvInitEnabled: boolean;
+  /** Native encoder default vbv-init (0.01..1.0), and effective value when enabled (undefined when disabled). */
   defaultVbvInit: number;
-  vbvInit: number;
-  /** Default and effective rc-lookahead (frames, x264/x265). */
+  vbvInit: number | undefined;
+  /** Whether explicit rc-lookahead is enabled (omitted by default). */
+  rcLookaheadEnabled: boolean;
+  /** Native preset default rc-lookahead (frames, x264/x265), and effective value when enabled. */
   defaultRcLookahead: number;
-  rcLookahead: number;
-  /** Default and effective qcomp (0..1, x264/x265). */
+  rcLookahead: number | undefined;
+  /** Whether explicit qcomp is enabled (omitted by default). */
+  qcompEnabled: boolean;
+  /** Native encoder default qcomp (0..1, x264/x265), and effective value when enabled. */
   defaultQcomp: number;
-  qcomp: number;
+  qcomp: number | undefined;
   /** Whether explicit -g keyframe interval is enabled (omitted by default). */
   gopEnabled: boolean;
   /** Recommended -g keyframe interval (frames) when enabled, and effective -g value (undefined when disabled). */
@@ -467,23 +504,26 @@ export const resolveTargetSizeParams = ({
     ? Math.max(10, Math.round(bufsizeOverride))
     : defaultBufsizeKb;
 
+  const vbvInitEnabled = Boolean(settings.videoTargetVbvInitEnabled);
   const defaultVbvInit = caps.defaultVbvInit;
   const vbvInitOverride = parseOptionalPositive(settings.videoTargetVbvInit);
-  const vbvInit = vbvInitOverride !== undefined
-    ? Math.max(0.01, Math.min(1, Math.round(vbvInitOverride * 100) / 100))
-    : defaultVbvInit;
+  const vbvInit = vbvInitEnabled
+    ? (vbvInitOverride !== undefined ? Math.max(0.01, Math.min(1, Math.round(vbvInitOverride * 100) / 100)) : defaultVbvInit)
+    : undefined;
 
-  const defaultRcLookahead = caps.defaultRcLookahead;
+  const rcLookaheadEnabled = Boolean(settings.videoTargetRcLookaheadEnabled);
+  const defaultRcLookahead = defaultRcLookaheadFrames(encoderName, settings);
   const rcLookaheadOverride = parseOptionalNonNegative(settings.videoTargetRcLookahead);
-  const rcLookahead = rcLookaheadOverride !== undefined
-    ? Math.max(0, Math.min(250, Math.round(rcLookaheadOverride)))
-    : defaultRcLookahead;
+  const rcLookahead = rcLookaheadEnabled
+    ? (rcLookaheadOverride !== undefined ? Math.max(0, Math.min(250, Math.round(rcLookaheadOverride))) : defaultRcLookahead)
+    : undefined;
 
+  const qcompEnabled = Boolean(settings.videoTargetQcompEnabled);
   const defaultQcomp = caps.defaultQcomp;
   const qcompOverride = parseOptionalNonNegative(settings.videoTargetQcomp);
-  const qcomp = qcompOverride !== undefined
-    ? Math.max(0, Math.min(1, Math.round(qcompOverride * 100) / 100))
-    : defaultQcomp;
+  const qcomp = qcompEnabled
+    ? (qcompOverride !== undefined ? Math.max(0, Math.min(1, Math.round(qcompOverride * 100) / 100)) : defaultQcomp)
+    : undefined;
 
   const gopEnabled = Boolean(settings.videoTargetGopEnabled);
   const defaultGop = defaultGopFrames(encoderName, fps);
@@ -505,8 +545,11 @@ export const resolveTargetSizeParams = ({
     || settings.videoTargetBitrate.trim()
     || settings.videoTargetMaxrate.trim()
     || settings.videoTargetBufsize.trim()
+    || vbvInitEnabled
     || settings.videoTargetVbvInit.trim()
+    || rcLookaheadEnabled
     || settings.videoTargetRcLookahead.trim()
+    || qcompEnabled
     || settings.videoTargetQcomp.trim()
     || gopEnabled
     || settings.videoTargetGop.trim()
@@ -534,10 +577,13 @@ export const resolveTargetSizeParams = ({
     maxrateKbps,
     defaultBufsizeKb,
     bufsizeKb,
+    vbvInitEnabled,
     defaultVbvInit,
     vbvInit,
+    rcLookaheadEnabled,
     defaultRcLookahead,
     rcLookahead,
+    qcompEnabled,
     defaultQcomp,
     qcomp,
     gopEnabled,
@@ -603,6 +649,24 @@ export type TargetSizePassVariant =
   | 'strict-cbr'
   | 'hard-cutoff';
 
+/** Collect optional colon-separated x264/x265 rate-control entries that the user explicitly enabled. */
+const optionalX26xEntries = (
+  params: ResolvedTargetSizeParams,
+  options: { includeVbvInit?: boolean; includeQcomp?: boolean } = {},
+): string[] => {
+  const entries: string[] = [];
+  if (options.includeVbvInit && params.vbvInit !== undefined) {
+    entries.push(`vbv-init=${params.vbvInit}`);
+  }
+  if (params.rcLookahead !== undefined) {
+    entries.push(`rc-lookahead=${params.rcLookahead}`);
+  }
+  if (options.includeQcomp && params.qcomp !== undefined) {
+    entries.push(`qcomp=${params.qcomp}`);
+  }
+  return entries;
+};
+
 /**
  * Transform an encoder's default CRF args into the exact rate-control arguments for a given
  * target-size method and pass variant.
@@ -619,16 +683,11 @@ export const applyTargetSizeToEncoderArgs = (
   // Pure CRF (used for Pass 1 of CRF-First + 2-Pass Fallback, or Hard Cutoff -fs).
   if (variant === 'crf-pure' || variant === 'hard-cutoff') {
     let args = [...baseEncoderArgs, ...gopArgs];
+    const entries = optionalX26xEntries(params, { includeQcomp: true });
     if (encoderName === 'libx264') {
-      args = mergeColonParams(args, '-x264-params', [
-        `rc-lookahead=${params.rcLookahead}`,
-        `qcomp=${params.qcomp}`,
-      ]);
+      args = mergeColonParams(args, '-x264-params', entries);
     } else if (encoderName === 'libx265') {
-      args = mergeColonParams(args, '-x265-params', [
-        `rc-lookahead=${params.rcLookahead}`,
-        `qcomp=${params.qcomp}`,
-      ]);
+      args = mergeColonParams(args, '-x265-params', entries);
     }
     return args;
   }
@@ -642,11 +701,10 @@ export const applyTargetSizeToEncoderArgs = (
         '-bufsize', `${params.bufsizeKb}k`,
         ...gopArgs,
       ];
-      args = mergeColonParams(args, '-x264-params', [
-        `vbv-init=${params.vbvInit}`,
-        `rc-lookahead=${params.rcLookahead}`,
-        `qcomp=${params.qcomp}`,
-      ]);
+      args = mergeColonParams(args, '-x264-params', optionalX26xEntries(params, {
+        includeVbvInit: true,
+        includeQcomp: true,
+      }));
       return args;
     }
     if (encoderName === 'libx265') {
@@ -654,9 +712,7 @@ export const applyTargetSizeToEncoderArgs = (
       args = mergeColonParams(args, '-x265-params', [
         `vbv-maxrate=${params.maxrateKbps}`,
         `vbv-bufsize=${params.bufsizeKb}`,
-        `vbv-init=${params.vbvInit}`,
-        `rc-lookahead=${params.rcLookahead}`,
-        `qcomp=${params.qcomp}`,
+        ...optionalX26xEntries(params, { includeVbvInit: true, includeQcomp: true }),
       ]);
       return args;
     }
@@ -667,13 +723,15 @@ export const applyTargetSizeToEncoderArgs = (
     }
     // VP9 / VP8 / libaom-av1: Constrained Quality uses -crf + -b:v <maxrate>k + VBV flags.
     const stripped = stripFlags(baseEncoderArgs, new Set(['-b:v']));
-    const initOccupancyBits = Math.max(1000, Math.round(params.vbvInit * params.bufsizeKb * 1000));
+    const initOccupancyArgs = params.vbvInit !== undefined
+      ? ['-rc_init_occupancy', String(Math.max(1000, Math.round(params.vbvInit * params.bufsizeKb * 1000)))]
+      : [];
     return [
       ...stripped,
       '-b:v', `${params.maxrateKbps}k`,
       '-maxrate', `${params.maxrateKbps}k`,
       '-bufsize', `${params.bufsizeKb}k`,
-      '-rc_init_occupancy', String(initOccupancyBits),
+      ...initOccupancyArgs,
       ...gopArgs,
     ];
   }
@@ -693,8 +751,7 @@ export const applyTargetSizeToEncoderArgs = (
       ];
       args = mergeColonParams(args, '-x264-params', [
         'nal-hrd=cbr',
-        `vbv-init=${params.vbvInit}`,
-        `rc-lookahead=${params.rcLookahead}`,
+        ...optionalX26xEntries(params, { includeVbvInit: true }),
       ]);
       return args;
     }
@@ -703,30 +760,31 @@ export const applyTargetSizeToEncoderArgs = (
       args = mergeColonParams(args, '-x265-params', [
         `vbv-maxrate=${rateKbps}`,
         `vbv-bufsize=${params.bufsizeKb}`,
-        `vbv-init=${params.vbvInit}`,
         'strict-cbr=1',
-        `rc-lookahead=${params.rcLookahead}`,
+        ...optionalX26xEntries(params, { includeVbvInit: true }),
       ]);
       return args;
     }
     if (encoderName === 'libsvtav1') {
       const bufMs = Math.max(20, Math.min(10_000, Math.round((params.bufsizeKb / Math.max(1, rateKbps)) * 1000)));
-      const initMs = Math.max(20, Math.min(bufMs, Math.round(bufMs * params.vbvInit)));
+      const svtEntries = ['rc=2', `buf-sz=${bufMs}`];
+      if (params.vbvInit !== undefined) {
+        const initMs = Math.max(20, Math.min(bufMs, Math.round(bufMs * params.vbvInit)));
+        svtEntries.push(`buf-initial-sz=${initMs}`);
+      }
       let args = ['-b:v', `${rateKbps}k`, ...stripped, ...gopArgs];
-      args = mergeColonParams(args, '-svtav1-params', [
-        'rc=2',
-        `buf-sz=${bufMs}`,
-        `buf-initial-sz=${initMs}`,
-      ]);
+      args = mergeColonParams(args, '-svtav1-params', svtEntries);
       return args;
     }
-    const initOccupancyBits = Math.max(1000, Math.round(params.vbvInit * params.bufsizeKb * 1000));
+    const initOccupancyArgs = params.vbvInit !== undefined
+      ? ['-rc_init_occupancy', String(Math.max(1000, Math.round(params.vbvInit * params.bufsizeKb * 1000)))]
+      : [];
     return [
       '-b:v', `${rateKbps}k`,
       '-minrate', `${rateKbps}k`,
       '-maxrate', `${rateKbps}k`,
       '-bufsize', `${params.bufsizeKb}k`,
-      '-rc_init_occupancy', String(initOccupancyBits),
+      ...initOccupancyArgs,
       ...stripped,
       ...gopArgs,
     ];
@@ -737,20 +795,14 @@ export const applyTargetSizeToEncoderArgs = (
   let args = ['-b:v', `${params.videoBitrateKbps}k`, ...stripped, ...gopArgs];
 
   if (encoderName === 'libx264') {
-    args = mergeColonParams(args, '-x264-params', [
-      `rc-lookahead=${params.rcLookahead}`,
-      `qcomp=${params.qcomp}`,
-    ]);
+    args = mergeColonParams(args, '-x264-params', optionalX26xEntries(params, { includeQcomp: true }));
     if (variant === '2pass-1') args.push('-pass', '1', '-passlogfile', PASS_LOG_PREFIX);
     if (variant === '2pass-2') args.push('-pass', '2', '-passlogfile', PASS_LOG_PREFIX);
     return args;
   }
 
   if (encoderName === 'libx265') {
-    const x265Entries = [
-      `rc-lookahead=${params.rcLookahead}`,
-      `qcomp=${params.qcomp}`,
-    ];
+    const x265Entries = optionalX26xEntries(params, { includeQcomp: true });
     if (variant === '2pass-1') x265Entries.push('pass=1', `stats=${X265_STATS_FILE}`);
     if (variant === '2pass-2') x265Entries.push('pass=2', `stats=${X265_STATS_FILE}`);
     return mergeColonParams(args, '-x265-params', x265Entries);
@@ -801,7 +853,7 @@ export const estimateTargetSizeBytes = (
     const capVideoBytes = vbvMaxVideoBytes(
       params.maxrateKbps,
       params.bufsizeKb,
-      params.vbvInit,
+      params.vbvInit ?? params.defaultVbvInit,
       dur,
       params.usesBufsize,
     );
