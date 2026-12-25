@@ -40,7 +40,7 @@ const MIN_LENGTH = 0.1;
 const MAX_VISIBLE_MARKS = 150;
 
 export type IdrProbeState =
-  | { status: 'loading'; progress?: KeyframeProbeProgress }
+  | { status: 'loading'; waitingForPreview?: boolean; progress?: KeyframeProbeProgress }
   | { status: 'failed' }
   | { status: 'ready'; result: KeyframeProbeResult };
 
@@ -148,9 +148,11 @@ const IdrControls = ({ useIdrFrames, onUseIdrFramesChange, idrProbeState }: IdrC
 
         {loading && (
           <span className="text-xs text-slate-400 tabular-nums">
-            {loading.progress?.phase === 'idr' && loading.progress.total
-              ? `Checking IDR frames (${loading.progress.checked ?? 0}/${loading.progress.total})… ${loading.progress.percent ?? 0}%`
-              : 'Scanning video packets…'}
+            {loading.waitingForPreview
+              ? 'Waiting for video preview to finish…'
+              : loading.progress?.phase === 'idr' && loading.progress.total
+                ? `Checking IDR frames (${loading.progress.checked ?? 0}/${loading.progress.total})… ${loading.progress.percent ?? 0}%`
+                : 'Scanning video packets…'}
           </span>
         )}
 
@@ -164,7 +166,7 @@ const IdrControls = ({ useIdrFrames, onUseIdrFramesChange, idrProbeState }: IdrC
         )}
       </div>
 
-      {loading && (
+      {loading && !loading.waitingForPreview && (
         <ProgressBar
           percent={loading.progress?.phase === 'idr' ? loading.progress.percent : undefined}
           label="Finding IDR frames / keyframes"

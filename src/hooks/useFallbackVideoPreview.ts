@@ -21,6 +21,7 @@ interface UseFallbackVideoPreviewOptions {
   isConvertingRef: RefObject<boolean>;
   isManualModeRef: RefObject<boolean>;
   isEditorVisibleRef: RefObject<boolean>;
+  waitForIdrProbe?: () => Promise<void>;
 }
 
 /**
@@ -34,6 +35,7 @@ export const useFallbackVideoPreview = ({
   isConvertingRef,
   isManualModeRef,
   isEditorVisibleRef,
+  waitForIdrProbe,
 }: UseFallbackVideoPreviewOptions) => {
   const [fallbackPreview, setFallbackPreview] = useState<FallbackVideoPreviewState | null>(null);
   const [previewAsset, setPreviewAsset] = useState<{
@@ -102,7 +104,6 @@ export const useFallbackVideoPreview = ({
     { forceTranscode = false }: { forceTranscode?: boolean } = {},
   ) => {
     if (isConvertingRef.current) return;
-    const instance = getFFmpeg();
     const token = {};
     activePreviewTokenRef.current = token;
     const controller = new AbortController();
@@ -112,25 +113,31 @@ export const useFallbackVideoPreview = ({
     setPreviewAsset(null);
     setFallbackPreview({ status: 'generating', mode: initialMode });
 
-    const isActive = () =>
-      activePreviewTokenRef.current === token && ffmpegRef.current === instance && !isConvertingRef.current;
-    const run = generateVideoPreview(instance, {
-      file: targetFile,
-      duration: info?.duration,
-      videoCodec,
-      forceTranscode,
-      signal: controller.signal,
-      isActive,
-      onProgress: ({ mode, percent }) => {
-        if (!isActive()) return;
-        setFallbackPreview(previous =>
-          previous?.status === 'generating' && previous.mode === mode && previous.percent === percent
-            ? previous
-            : { status: 'generating', mode, percent },
-        );
-      },
-    }).then(
-      generated => {
+    const run = (async () => {
+      if (waitForIdrProbe) {
+        await waitForIdrProbe();
+        if (activePreviewTokenRef.current !== token || controller.signal.aborted || isConvertingRef.current) return;
+      }
+      const instance = getFFmpeg();
+      const isActive = () =>
+        activePreviewTokenRef.current === token && ffmpegRef.current === instance && !isConvertingRef.current;
+      try {
+        const generated = await generateVideoPreview(instance, {
+          file: targetFile,
+          duration: info?.duration,
+          videoCodec,
+          forceTranscode,
+          signal: controller.signal,
+          isActive,
+          onProgress: ({ mode, percent }) => {
+            if (!isActive()) return;
+            setFallbackPreview(previous =>
+              previous?.status === 'generating' && previous.mode === mode && previous.percent === percent
+                ? previous
+                : { status: 'generating', mode, percent },
+            );
+          },
+        });
         if (!isActive()) {
           URL.revokeObjectURL(generated.url);
           if (generated.storageFolder) void discardOutput(generated.storageFolder);
@@ -138,20 +145,19 @@ export const useFallbackVideoPreview = ({
         }
         setPreviewAsset({ url: generated.url, mode: generated.mode, storageFolder: generated.storageFolder });
         setFallbackPreview({ status: 'ready', url: generated.url, mode: generated.mode });
-      },
-      () => {
+      } catch {
         if (!isActive()) return;
         if (!instance.loaded) ffmpegRef.current = null;
         setFallbackPreview({ status: 'failed' });
-      },
-    ).finally(() => {
+      }
+    })().finally(() => {
       if (activePreviewTokenRef.current === token) {
         previewAbortControllerRef.current = null;
         previewJobRef.current = null;
       }
     });
     previewJobRef.current = run;
-  }, [ffmpegRef, getFFmpeg, isConvertingRef]);
+  }, [ffmpegRef, getFFmpeg, isConvertingRef, waitForIdrProbe]);
 
   /** Auto-start fallback preview generation for short/remuxable videos, or prompt for very long ones. */
   const maybeStartFallbackPreview = useCallback((targetFile: File, info: MediaInfo | undefined) => {
@@ -173,6 +179,12 @@ export const useFallbackVideoPreview = ({
     () => previewJobRef.current !== null,
     [],
   );
+
+  /** Wait for any in-progress fallback preview job to finish (or be cancelled by the user). */
+  const waitForPreview = useCallback(async () => {
+    const pendingJob = previewJobRef.current;
+    if (pendingJob) await pendingJob;
+  }, []);
 
   const hasPendingPreview = useCallback(
     () => previewJobRef.current !== null || fallbackPreview?.status === 'preparing',
@@ -234,6 +246,7 @@ export const useFallbackVideoPreview = ({
   return {
     fallbackPreview,
     isPreviewRunning,
+    waitForPreview,
     hasPendingPreview,
     startFallbackPreview,
     abortPreview,
