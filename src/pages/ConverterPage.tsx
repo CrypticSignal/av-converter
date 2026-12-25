@@ -20,7 +20,7 @@ import {
   type Trim,
 } from '../ffmpeg/createFFmpegArgs';
 import { extractManualTail, manualCommandArgs, videoThreadArgs } from '../ffmpeg/manualCommand';
-import { estimateOutputBytes } from '../ffmpeg/estimateOutputSize';
+import { estimateOutputBytes, estimateUnconstrainedCrfBytes } from '../ffmpeg/estimateOutputSize';
 import { withoutExtension } from '../utils/filename';
 import { loadSettings, saveSettings } from '../utils/savedSettings';
 import type { StreamInfo } from '../ffmpeg/probeFile';
@@ -338,8 +338,8 @@ const ConverterPage = (): React.JSX.Element => {
   })();
 
   // Rough output size estimate shown near the output filename as settings change.
-  const estimatedOutputBytes = inputFile && !isManualMode
-    ? estimateOutputBytes({
+  const estimateInput = inputFile && !isManualMode
+    ? {
         fileSize: inputFile.size,
         codec: audioCodec,
         settings: effectiveSettings,
@@ -357,7 +357,11 @@ const ConverterPage = (): React.JSX.Element => {
         trim: hasEditorStep && !isImageOutput ? (effectiveTrim ?? null) : null,
         crop: effectiveCrop,
         rotate: effectiveRotate,
-      })
+      }
+    : null;
+  const estimatedOutputBytes = estimateInput ? estimateOutputBytes(estimateInput) : null;
+  const unconstrainedCrfBytes = estimateInput && isVideoOutput && effectiveSettings.videoQualityMode === 'size'
+    ? estimateUnconstrainedCrfBytes(estimateInput)
     : null;
 
   // ---------------------------------------------------------------------------
@@ -682,6 +686,7 @@ const ConverterPage = (): React.JSX.Element => {
                         audioBitrate={selectedAudioBitrate}
                         outputAudioTracks={outputAudioTracks}
                         estimatedOutputBytes={estimatedOutputBytes}
+                        unconstrainedCrfBytes={unconstrainedCrfBytes}
                       />
                     : <audioFormat.Panel settings={settings} set={updateSetting} />}
 
@@ -712,8 +717,10 @@ const ConverterPage = (): React.JSX.Element => {
                       {commandPreview && <span className="font-mono text-slate-300 truncate">{commandPreview.outputFilename}</span>}
                       {estimatedOutputBytes !== null && (
                         <span className="text-slate-400">
-                          Est. ~{isVideoOutput && settings.videoQualityMode === 'size' && settings.videoTargetUnit === 'decimal'
-                            ? formatDecimalBytes(estimatedOutputBytes)
+                          Est. ~{isVideoOutput && settings.videoQualityMode === 'size'
+                            ? (settings.videoTargetUnit === 'decimal'
+                                ? formatDecimalBytes(estimatedOutputBytes)
+                                : formatBytes(estimatedOutputBytes, 2))
                             : formatBytes(estimatedOutputBytes)}
                         </span>
                       )}

@@ -13,14 +13,14 @@ export const nonnegative = (value: unknown): value is number =>
 const BYTE_UNITS = ['B', 'KiB', 'MiB', 'GiB', 'TiB'];
 
 /** Format a byte count with binary units, e.g. 1536 -> "1.5 KiB". */
-export function formatBytes(bytes: number): string {
+export function formatBytes(bytes: number, decimals = 1): string {
   let value = bytes;
   let unit = 0;
   while (value >= 1024 && unit < BYTE_UNITS.length - 1) {
     value /= 1024;
     unit++;
   }
-  return unit === 0 ? `${Math.round(value)} B` : `${value.toFixed(1)} ${BYTE_UNITS[unit]}`;
+  return unit === 0 ? `${Math.round(value)} B` : `${value.toFixed(decimals)} ${BYTE_UNITS[unit]}`;
 }
 
 const DECIMAL_BYTE_UNITS = ['B', 'KB', 'MB', 'GB', 'TB'];
