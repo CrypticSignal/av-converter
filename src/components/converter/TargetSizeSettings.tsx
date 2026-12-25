@@ -218,7 +218,7 @@ const TargetSizeEncoderQualityControls = ({
         <>
           <LabeledSlider id="target_av1_crf" label="CRF" value={settings.av1Crf}
             onChange={v => set('av1Crf', v)} min={0} max={63} step={1} />
-          <SettingNote>Target quality before the max bitrate (mbr) cap kicks in (28–35 is typical).</SettingNote>
+          <SettingNote>Target quality before the max bitrate (-maxrate) cap kicks in (28–35 is typical).</SettingNote>
         </>
       )}
       <LabeledSlider id="target_av1_preset" label="Speed" value={settings.av1Preset}
@@ -356,7 +356,7 @@ const TargetSizeSettings = ({
           : 'Estimated size:';
 
   const vbvReserveLabel = params
-    ? `${Number((params.effectiveVbvInit * params.bufferWindowSec).toFixed(2))}s`
+    ? `${Number((Math.max(params.defaultVbvInit, params.effectiveVbvInit) * params.bufferWindowSec).toFixed(2))}s`
     : '';
 
   return (
