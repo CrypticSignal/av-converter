@@ -301,11 +301,20 @@ const TargetSizeSettings = ({
       })
     : null;
 
-  const resetRateControlDefaults = () => {
+  /**
+   * Reset budget-derived overrides so editing Target Size or Size Unit immediately
+   * recalculates the optimal rate-control & VBV parameters that fit within the new cap.
+   */
+  const clearBudgetOverrides = () => {
     set('videoTargetHeadroom', '');
     set('videoTargetBitrate', '');
     set('videoTargetMaxrate', '');
     set('videoTargetBufsize', '');
+    set('videoTargetFsMb', '');
+  };
+
+  const resetRateControlDefaults = () => {
+    clearBudgetOverrides();
     set('videoTargetVbvInitEnabled', false);
     set('videoTargetVbvInit', '');
     set('videoTargetRcLookaheadEnabled', false);
@@ -314,7 +323,6 @@ const TargetSizeSettings = ({
     set('videoTargetQcomp', '');
     set('videoTargetGopEnabled', false);
     set('videoTargetGop', '');
-    set('videoTargetFsMb', '');
   };
 
   const primaryVideoKbps = params
@@ -340,12 +348,16 @@ const TargetSizeSettings = ({
   const estimateLabel = activeMethod === 'capped-crf'
     ? 'Estimated max size (VBV cap):'
     : activeMethod === 'strict-cbr'
-      ? 'Estimated size (CBR):'
+      ? (caps.strictCbrPadsFiller ? 'Estimated size (CBR):' : 'Estimated max size (CBR cap):')
       : activeMethod === 'crf-then-2pass'
         ? 'Fallback size (2-Pass ABR):'
         : activeMethod === 'hard-cutoff'
-          ? 'Hard cutoff limit (-fs):'
+          ? 'Estimated max size (-fs + trailer):'
           : 'Estimated size:';
+
+  const vbvReserveLabel = params
+    ? `${Number((params.effectiveVbvInit * params.bufferWindowSec).toFixed(2))}s`
+    : '';
 
   return (
     <>
@@ -360,6 +372,11 @@ const TargetSizeSettings = ({
       {caps.twoPassUnavailableReason && (
         <SettingNote>{caps.twoPassUnavailableReason}</SettingNote>
       )}
+      {activeMethod === 'capped-crf' && caps.cappedCrfMayOvershoot && (
+        <p className="mx-auto my-2 max-w-lg rounded-lg bg-amber-500/10 px-3 py-2 text-left text-xs text-amber-200 ring-1 ring-amber-400/25">
+          {caps.cappedCrfMayOvershoot}
+        </p>
+      )}
 
       <div className="mx-auto my-3 grid max-w-lg grid-cols-1 gap-3 sm:grid-cols-2">
         <TextField
@@ -369,13 +386,19 @@ const TargetSizeSettings = ({
           min="0.5"
           step="0.5"
           value={settings.videoTargetMb}
-          onChange={e => set('videoTargetMb', e.target.value)}
+          onChange={e => {
+            set('videoTargetMb', e.target.value);
+            clearBudgetOverrides();
+          }}
         />
         <SelectField
           id="video_target_unit"
           label="Size unit (multiplier M)"
           value={settings.videoTargetUnit}
-          onChange={value => set('videoTargetUnit', value as TargetSizeUnit)}
+          onChange={value => {
+            set('videoTargetUnit', value as TargetSizeUnit);
+            clearBudgetOverrides();
+          }}
           fullWidth
           options={[
             ['decimal', 'Decimal MB (M = 8000 — Discord / web)'],
@@ -403,7 +426,7 @@ const TargetSizeSettings = ({
                 <span className="text-slate-400">{estimateLabel}</span>
                 {estimatedOutputBytes !== null && estimatedOutputBytes !== undefined ? (
                   <span className={exceedsCap ? 'font-semibold text-amber-300' : 'font-semibold text-cyan-300'}>
-                    {activeMethod === 'hard-cutoff' ? '' : '~'}{formatPrimary(estimatedOutputBytes)}
+                    ~{formatPrimary(estimatedOutputBytes)}
                     {' '}
                     <span className="font-normal text-slate-400">
                       ({formatSecondary(estimatedOutputBytes)})
@@ -498,9 +521,9 @@ const TargetSizeSettings = ({
                 id="target_maxrate"
                 label={
                   activeMethod === 'strict-cbr'
-                    ? 'CBR bitrate -b:v = -maxrate (kbps)'
-                    : encoderName === 'libsvtav1'
-                      ? 'Max bitrate mbr (kbps)'
+                    ? (encoderName === 'libsvtav1' ? 'CBR bitrate -b:v (kbps)' : 'CBR bitrate -b:v = -maxrate (kbps)')
+                    : (encoderName === 'libvpx-vp9' || encoderName === 'libvpx' || encoderName === 'libaom-av1')
+                      ? 'Target cap bitrate -b:v (kbps)'
                       : 'Max bitrate -maxrate (kbps)'
                 }
                 override={settings.videoTargetMaxrate}
@@ -510,8 +533,10 @@ const TargetSizeSettings = ({
                 step="50"
                 helperText={
                   activeMethod === 'strict-cbr'
-                    ? 'Constant rate with filler padding.'
-                    : `VBV refill rate: Budget / (Duration + ${params.bufferWindowSec}s).`
+                    ? (caps.strictCbrPadsFiller
+                        ? 'Constant bitrate with filler padding.'
+                        : `Constant-rate cap: Budget / (Duration + ${vbvReserveLabel} VBV reserve); does not pad quiet scenes.`)
+                    : `VBV refill rate: Budget / (Duration + ${vbvReserveLabel} VBV reserve).`
                 }
               />
             )}
@@ -520,11 +545,11 @@ const TargetSizeSettings = ({
               <>
                 <AutoNumberField
                   id="target_bufsize"
-                  label="VBV buffer -bufsize (kb)"
+                  label={encoderName === 'libsvtav1' ? 'VBV buffer (buf-sz, kb)' : 'VBV buffer -bufsize (kb)'}
                   override={settings.videoTargetBufsize}
                   computedDefault={params.defaultBufsizeKb}
                   onChange={v => set('videoTargetBufsize', v)}
-                  min="50"
+                  min="10"
                   step="100"
                   helperText={`Bucket capacity (default ${params.bufferWindowSec}× maxrate).`}
                 />
@@ -541,8 +566,8 @@ const TargetSizeSettings = ({
                   onToggleEnabled={enabled => set('videoTargetVbvInitEnabled', enabled)}
                   disabledText="FFmpeg default (omitted)"
                   helperText={settings.videoTargetVbvInitEnabled
-                    ? `Initial bucket fill before Frame 0 (${encoderName} default is ${params.defaultVbvInit}).`
-                    : `Omitted by default so FFmpeg uses ${encoderName}'s native vbv-init (${params.defaultVbvInit}).`}
+                    ? `Initial bucket fill before Frame 0 (FFmpeg default for ${encoderName} is ${params.defaultVbvInit}).`
+                    : `Omitted by default so FFmpeg uses its ${params.defaultVbvInit} default for ${encoderName}.`}
                 />
               </>
             )}
@@ -554,9 +579,9 @@ const TargetSizeSettings = ({
                 override={settings.videoTargetFsMb}
                 computedDefault={params.defaultFsMb}
                 onChange={v => set('videoTargetFsMb', v)}
-                min="0.1"
+                min="0.05"
                 step="0.5"
-                helperText={`Passes -fs ${params.fsBytes} bytes to FFmpeg.`}
+                helperText={`Passes -fs ${params.fsBytes} bytes (reserves margin for .${containerName} trailer).`}
               />
             )}
 

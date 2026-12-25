@@ -105,12 +105,12 @@ describe('estimateOutputBytes', () => {
     })!;
     expect(higherFallback).toBe(higherAbr);
 
-    // Hard Cutoff (-fs) respects edited -fs cap in decimal MB even when source is smaller.
+    // Hard Cutoff (-fs) respects edited -fs cap plus container trailer overhead.
     const fsCut = estimateOutputBytes({
       ...common,
       settings: { ...baseSettings, videoSizeMethod: 'hard-cutoff', videoTargetFsMb: '6' },
     })!;
-    expect(fsCut).toBe(6_000_000);
+    expect(fsCut).toBe(6_060_000);
   });
 
   it('scales video CRF estimates down when resolution, FPS, or CRF decreases quality', () => {
