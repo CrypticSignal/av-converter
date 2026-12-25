@@ -394,11 +394,33 @@ describe('video encoders', () => {
     expect(args[args.indexOf('-crf') + 1]).toBe('23');
     expect(args[args.indexOf('-maxrate') + 1]).toBe('1101k');
     expect(args[args.indexOf('-bufsize') + 1]).toBe('2202k');
-    expect(args[args.indexOf('-x264-params') + 1]).toContain('vbv-init=0.9');
-    expect(args[args.indexOf('-x264-params') + 1]).toContain('rc-lookahead=40');
-    expect(args[args.indexOf('-x264-params') + 1]).toContain('qcomp=0.6');
-    expect(args[args.indexOf('-g') + 1]).toBe('240');
+    expect(args).not.toContain('-x264-params');
+    expect(args).not.toContain('-g');
     expect(args[args.indexOf('-movflags') + 1]).toBe('+faststart');
+
+    // Enabling optional params without explicit overrides emits each encoder/preset native default.
+    const withOptionalParams = createVideoArgs(
+      'in.mp4',
+      {
+        ...DEFAULT_SETTINGS,
+        outputType: 'video',
+        videoEncoder: 'libx264',
+        videoContainer: 'mp4',
+        videoQualityMode: 'size',
+        videoTargetMb: '10',
+        videoTargetVbvInitEnabled: true,
+        videoTargetRcLookaheadEnabled: true,
+        videoTargetQcompEnabled: true,
+        videoTargetGopEnabled: true,
+        aacBitrate: '128',
+      },
+      'output',
+      0,
+      [],
+      { start: 10, end: 70 },
+    ).ffmpegArgs;
+    expect(withOptionalParams[withOptionalParams.indexOf('-x264-params') + 1]).toBe('vbv-init=0.9:rc-lookahead=10:qcomp=0.6');
+    expect(withOptionalParams[withOptionalParams.indexOf('-g') + 1]).toBe('250');
   });
 
   it('generates multi-pass plans for 2-Pass ABR and CRF-First + 2-Pass Fallback, plus 1-Pass ABR, Strict CBR, and Hard Cutoff (-fs)', () => {

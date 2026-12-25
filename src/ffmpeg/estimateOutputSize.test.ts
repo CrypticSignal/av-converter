@@ -65,7 +65,12 @@ describe('estimateOutputBytes', () => {
 
     const lowerVbvInit = estimateOutputBytes({
       ...common,
-      settings: { ...baseSettings, videoSizeMethod: 'capped-crf', videoTargetVbvInit: '0.4' },
+      settings: {
+        ...baseSettings,
+        videoSizeMethod: 'capped-crf',
+        videoTargetVbvInitEnabled: true,
+        videoTargetVbvInit: '0.4',
+      },
     })!;
     expect(lowerVbvInit).toBeLessThan(cappedDefault);
 

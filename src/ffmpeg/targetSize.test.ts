@@ -33,10 +33,18 @@ describe('targetSize defaults & guide math', () => {
     expect(capped.defaultMaxrateKbps).toBe(1101);
     expect(capped.defaultBufsizeKb).toBe(2202);
     expect(capped.defaultVideoBitrateKbps).toBe(1138);
+    expect(capped.vbvInitEnabled).toBe(false);
+    expect(capped.vbvInit).toBeUndefined();
     expect(capped.defaultVbvInit).toBe(0.9);
-    expect(capped.defaultRcLookahead).toBe(40);
+    expect(capped.rcLookaheadEnabled).toBe(false);
+    expect(capped.rcLookahead).toBeUndefined();
+    expect(capped.defaultRcLookahead).toBe(10); // libx264 default preset is veryfast -> 10 frames
+    expect(capped.qcompEnabled).toBe(false);
+    expect(capped.qcomp).toBeUndefined();
     expect(capped.defaultQcomp).toBe(0.6);
-    expect(capped.defaultGop).toBe(300);
+    expect(capped.gopEnabled).toBe(false);
+    expect(capped.gop).toBeUndefined();
+    expect(capped.defaultGop).toBe(250);
     expect(capped.maxBytes).toBe(10_000_000);
   });
 
@@ -73,6 +81,94 @@ describe('targetSize defaults & guide math', () => {
     })!;
     expect(longVp9.bufferWindowSec).toBe(3);
     expect(longVp9.defaultVbvInit).toBe(0.67);
+    expect(longVp9.defaultGop).toBe(128);
+  });
+
+  it('omits -g, vbv-init, rc-lookahead, and qcomp by default and uses encoder/preset native defaults when enabled', () => {
+    const encoders: [string, number, number | undefined][] = [
+      ['libx264', 250, 30],
+      ['libx265', 250, 60],
+      ['libvpx-vp9', 128, 30],
+      ['libvpx', 128, 30],
+      ['libsvtav1', 120, 24],
+      ['libsvtav1', 150, undefined],
+      ['libaom-av1', 9999, 30],
+    ];
+    for (const [encoderName, expectedDefault, fps] of encoders) {
+      const disabled = resolveTargetSizeParams({
+        settings: makeSettings({ videoTargetGopEnabled: false }),
+        encoderName,
+        container: 'mkv',
+        clipDurationSec: 60,
+        audioKbps: 128,
+        fps,
+      })!;
+      expect(disabled.gop).toBeUndefined();
+      expect(disabled.defaultGop).toBe(expectedDefault);
+      const disabledArgs = applyTargetSizeToEncoderArgs(encoderName, ['-crf', '23'], disabled, 'capped-crf');
+      expect(disabledArgs).not.toContain('-g');
+      expect(disabledArgs).not.toContain('-rc_init_occupancy');
+      expect(disabledArgs).not.toContain('-x264-params');
+
+      const enabled = resolveTargetSizeParams({
+        settings: makeSettings({ videoTargetGopEnabled: true }),
+        encoderName,
+        container: 'mkv',
+        clipDurationSec: 60,
+        audioKbps: 128,
+        fps,
+      })!;
+      expect(enabled.gop).toBe(expectedDefault);
+      const enabledArgs = applyTargetSizeToEncoderArgs(encoderName, ['-crf', '23'], enabled, 'capped-crf');
+      expect(enabledArgs[enabledArgs.indexOf('-g') + 1]).toBe(String(expectedDefault));
+    }
+
+    // Preset-aware rc-lookahead + native vbv-init and qcomp for libx264 (slow -> 50) and libx265 (slow -> 25).
+    const x264Slow = resolveTargetSizeParams({
+      settings: makeSettings({
+        x264Preset: 'slow',
+        videoTargetVbvInitEnabled: true,
+        videoTargetRcLookaheadEnabled: true,
+        videoTargetQcompEnabled: true,
+      }),
+      encoderName: 'libx264',
+      container: 'mp4',
+      clipDurationSec: 60,
+      audioKbps: 128,
+    })!;
+    expect(x264Slow.vbvInit).toBe(0.9);
+    expect(x264Slow.rcLookahead).toBe(50);
+    expect(x264Slow.qcomp).toBe(0.6);
+    const x264Args = applyTargetSizeToEncoderArgs('libx264', ['-crf', '23'], x264Slow, 'capped-crf');
+    expect(x264Args[x264Args.indexOf('-x264-params') + 1]).toBe('vbv-init=0.9:rc-lookahead=50:qcomp=0.6');
+
+    const x265Slow = resolveTargetSizeParams({
+      settings: makeSettings({
+        x265Preset: 'slow',
+        videoTargetVbvInitEnabled: true,
+        videoTargetRcLookaheadEnabled: true,
+        videoTargetQcompEnabled: true,
+      }),
+      encoderName: 'libx265',
+      container: 'mp4',
+      clipDurationSec: 60,
+      audioKbps: 128,
+    })!;
+    expect(x265Slow.rcLookahead).toBe(25);
+    const x265Args = applyTargetSizeToEncoderArgs('libx265', ['-crf', '28'], x265Slow, 'capped-crf');
+    expect(x265Args[x265Args.indexOf('-x265-params') + 1]).toContain('vbv-init=0.9:rc-lookahead=25:qcomp=0.6');
+
+    // VP9 emits -rc_init_occupancy only when vbv-init is enabled.
+    const vp9Enabled = resolveTargetSizeParams({
+      settings: makeSettings({ videoTargetVbvInitEnabled: true }),
+      encoderName: 'libvpx-vp9',
+      container: 'webm',
+      clipDurationSec: 60,
+      audioKbps: 128,
+    })!;
+    expect(vp9Enabled.vbvInit).toBe(0.67);
+    const vp9Args = applyTargetSizeToEncoderArgs('libvpx-vp9', ['-crf', '31', '-b:v', '0'], vp9Enabled, 'capped-crf');
+    expect(vp9Args).toContain('-rc_init_occupancy');
   });
 
   it('lets user overrides control -maxrate, -bufsize, vbv-init, rc-lookahead, qcomp, and -g, with bufsize auto-tracking maxrate', () => {
@@ -92,10 +188,14 @@ describe('targetSize defaults & guide math', () => {
         videoTargetHeadroom: '3',
         videoTargetMaxrate: '1500',
         videoTargetBufsize: '4500',
+        videoTargetVbvInitEnabled: true,
         videoTargetVbvInit: '0.75',
+        videoTargetRcLookaheadEnabled: true,
         videoTargetRcLookahead: '50',
+        videoTargetQcompEnabled: true,
         videoTargetQcomp: '0.7',
-        videoTargetGop: '250',
+        videoTargetGopEnabled: true,
+        videoTargetGop: '300',
       }),
       encoderName: 'libx264',
       container: 'mp4',
@@ -108,7 +208,7 @@ describe('targetSize defaults & guide math', () => {
     expect(fullCustom.vbvInit).toBe(0.75);
     expect(fullCustom.rcLookahead).toBe(50);
     expect(fullCustom.qcomp).toBe(0.7);
-    expect(fullCustom.gop).toBe(250);
+    expect(fullCustom.gop).toBe(300);
   });
 
   it('falls back from 2-pass methods to capped-crf on single-pass-only WASM encoders', () => {
@@ -133,6 +233,7 @@ describe('targetSize defaults & guide math', () => {
     expect(abrArgs).not.toContain('-crf');
     expect(abrArgs).not.toContain('-maxrate');
     expect(abrArgs).not.toContain('-bufsize');
+    expect(abrArgs).not.toContain('-x264-params');
 
     const cbrParams = resolveTargetSizeParams({
       settings: makeSettings({ videoSizeMethod: 'strict-cbr' }),
@@ -145,7 +246,7 @@ describe('targetSize defaults & guide math', () => {
     expect(cbrArgs).toContain('-minrate');
     expect(cbrArgs).toContain('-maxrate');
     expect(cbrArgs).toContain('-bufsize');
-    expect(cbrArgs[cbrArgs.indexOf('-x264-params') + 1]).toContain('nal-hrd=cbr');
+    expect(cbrArgs[cbrArgs.indexOf('-x264-params') + 1]).toBe('nal-hrd=cbr');
 
     const x265Base = ['-crf', '28', '-preset', 'veryfast', '-pix_fmt', 'yuv420p', '-tag:v', 'hvc1'];
     const x265Params = resolveTargetSizeParams({
@@ -156,7 +257,7 @@ describe('targetSize defaults & guide math', () => {
       audioKbps: 128,
     })!;
     const x265Args = applyTargetSizeToEncoderArgs('libx265', x265Base, x265Params, 'capped-crf');
-    expect(x265Args[x265Args.indexOf('-x265-params') + 1]).toContain('vbv-maxrate=1101:vbv-bufsize=2202:vbv-init=0.9');
+    expect(x265Args[x265Args.indexOf('-x265-params') + 1]).toBe('vbv-maxrate=1101:vbv-bufsize=2202');
 
     const svtBase = ['-crf', '35', '-preset', '10', '-svtav1-params', 'lp=1', '-pix_fmt', 'yuv420p'];
     const svtParams = resolveTargetSizeParams({

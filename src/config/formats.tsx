@@ -77,13 +77,21 @@ export interface FormatSettings {
   videoTargetMaxrate: string;
   /** VBV -bufsize (kb) override ('' = auto-calculated). */
   videoTargetBufsize: string;
-  /** Initial VBV fill ratio (0.01..1.0) override ('' = encoder default). */
+  /** Whether to pass an explicit vbv-init / -rc_init_occupancy. False by default so FFmpeg uses the encoder's default. */
+  videoTargetVbvInitEnabled: boolean;
+  /** Initial VBV fill ratio (0.01..1.0) when enabled ('' = encoder default). */
   videoTargetVbvInit: string;
-  /** Rate-control lookahead frames (rc-lookahead) override ('' = 40). */
+  /** Whether to pass an explicit rc-lookahead. False by default so FFmpeg uses the preset's default. */
+  videoTargetRcLookaheadEnabled: boolean;
+  /** Rate-control lookahead frames (rc-lookahead) when enabled ('' = preset default). */
   videoTargetRcLookahead: string;
-  /** Quantizer curve compression (qcomp, 0..1) override ('' = 0.6). */
+  /** Whether to pass an explicit qcomp. False by default so FFmpeg uses the encoder's default. */
+  videoTargetQcompEnabled: boolean;
+  /** Quantizer curve compression (qcomp, 0..1) when enabled ('' = 0.6). */
   videoTargetQcomp: string;
-  /** Keyframe interval (-g, frames) override ('' = auto VOD GOP). */
+  /** Whether to pass an explicit keyframe interval (-g). False by default so FFmpeg uses the encoder's native GOP. */
+  videoTargetGopEnabled: boolean;
+  /** Keyframe interval (-g, frames) when videoTargetGopEnabled is true ('' = encoder default). */
   videoTargetGop: string;
   /** Hard cutoff (-fs) limit override in MB/MiB ('' = videoTargetMb). */
   videoTargetFsMb: string;
@@ -147,9 +155,13 @@ export const DEFAULT_SETTINGS: FormatSettings = {
   videoTargetBitrate: '',
   videoTargetMaxrate: '',
   videoTargetBufsize: '',
+  videoTargetVbvInitEnabled: false,
   videoTargetVbvInit: '',
+  videoTargetRcLookaheadEnabled: false,
   videoTargetRcLookahead: '',
+  videoTargetQcompEnabled: false,
   videoTargetQcomp: '',
+  videoTargetGopEnabled: false,
   videoTargetGop: '',
   videoTargetFsMb: '',
   wmaBitrate: '192',

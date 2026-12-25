@@ -38,6 +38,10 @@ interface AutoNumberFieldProps {
   max?: string;
   step?: string;
   helperText?: React.ReactNode;
+  /** When provided, renders an enable/disable checkbox in the header and omits the input while disabled. */
+  enabled?: boolean;
+  onToggleEnabled?: (enabled: boolean) => void;
+  disabledText?: string;
 }
 
 /**
@@ -54,56 +58,85 @@ const AutoNumberField = ({
   max,
   step,
   helperText,
+  enabled,
+  onToggleEnabled,
+  disabledText,
 }: AutoNumberFieldProps) => {
   const [isFocused, setIsFocused] = useState(false);
   const [draft, setDraft] = useState('');
+  const isToggleable = onToggleEnabled !== undefined;
+  const isEnabled = !isToggleable || Boolean(enabled);
   const isCustom = override.trim() !== '';
   const displayValue = isFocused ? draft : (isCustom ? override : String(computedDefault));
 
   return (
     <div className="text-left">
       <div className="mb-1.5 flex items-center justify-between gap-2">
-        <label htmlFor={id} className="block text-xs font-medium text-slate-400">
-          {label}
-        </label>
-        {isCustom ? (
-          <button
-            type="button"
-            onClick={() => {
-              setDraft('');
-              onChange('');
-            }}
-            className="text-[11px] font-medium text-violet-300 hover:text-violet-200 cursor-pointer"
-          >
-            Reset
-          </button>
+        {isToggleable ? (
+          <label htmlFor={`${id}_enabled`} className="inline-flex cursor-pointer items-center gap-2 text-xs font-medium text-slate-400 hover:text-slate-200">
+            <input
+              id={`${id}_enabled`}
+              type="checkbox"
+              className="checkbox"
+              checked={isEnabled}
+              onChange={e => onToggleEnabled(e.target.checked)}
+            />
+            {label}
+          </label>
         ) : (
-          <span className="text-[10px] uppercase tracking-wide text-slate-500">Auto</span>
+          <label htmlFor={id} className="block text-xs font-medium text-slate-400">
+            {label}
+          </label>
+        )}
+        {isEnabled ? (
+          isCustom ? (
+            <button
+              type="button"
+              onClick={() => {
+                setDraft('');
+                onChange('');
+              }}
+              className="text-[11px] font-medium text-violet-300 hover:text-violet-200 cursor-pointer"
+            >
+              Reset
+            </button>
+          ) : (
+            <span className="text-[10px] uppercase tracking-wide text-slate-500">Auto</span>
+          )
+        ) : (
+          <span className="text-[10px] uppercase tracking-wide text-slate-500">Off</span>
         )}
       </div>
-      <input
-        id={id}
-        type="number"
-        min={min}
-        max={max}
-        step={step}
-        value={displayValue}
-        aria-describedby={helperText ? `${id}-helper` : undefined}
-        className="field tabular-nums"
-        onFocus={() => {
-          setIsFocused(true);
-          setDraft(isCustom ? override : String(computedDefault));
-        }}
-        onChange={e => {
-          const next = e.target.value;
-          setDraft(next);
-          onChange(next);
-        }}
-        onBlur={() => {
-          setIsFocused(false);
-          if (!draft.trim()) onChange('');
-        }}
-      />
+      {isEnabled ? (
+        <input
+          id={id}
+          type="number"
+          min={min}
+          max={max}
+          step={step}
+          value={displayValue}
+          aria-label={isToggleable ? label : undefined}
+          aria-describedby={helperText ? `${id}-helper` : undefined}
+          className="field tabular-nums"
+          onFocus={() => {
+            setIsFocused(true);
+            setDraft(isCustom ? override : String(computedDefault));
+          }}
+          onChange={e => {
+            const next = e.target.value;
+            setDraft(next);
+            onChange(next);
+          }}
+          onBlur={() => {
+            setIsFocused(false);
+            if (!draft.trim()) onChange('');
+          }}
+        />
+      ) : (
+        <div className="field text-slate-500 opacity-70 select-none">
+          {disabledText ?? 'FFmpeg default'}
+        </div>
+      )}
       {helperText && (
         <p id={`${id}-helper`} className="mt-1.5 text-xs leading-relaxed text-slate-400">
           {helperText}
@@ -271,9 +304,13 @@ const TargetSizeSettings = ({
     set('videoTargetBitrate', '');
     set('videoTargetMaxrate', '');
     set('videoTargetBufsize', '');
+    set('videoTargetVbvInitEnabled', false);
     set('videoTargetVbvInit', '');
+    set('videoTargetRcLookaheadEnabled', false);
     set('videoTargetRcLookahead', '');
+    set('videoTargetQcompEnabled', false);
     set('videoTargetQcomp', '');
+    set('videoTargetGopEnabled', false);
     set('videoTargetGop', '');
     set('videoTargetFsMb', '');
   };
@@ -474,7 +511,12 @@ const TargetSizeSettings = ({
                   min="0.05"
                   max="1"
                   step="0.05"
-                  helperText={`Initial bucket fill before Frame 0 (default ${params.defaultVbvInit}).`}
+                  enabled={settings.videoTargetVbvInitEnabled}
+                  onToggleEnabled={enabled => set('videoTargetVbvInitEnabled', enabled)}
+                  disabledText="FFmpeg default (omitted)"
+                  helperText={settings.videoTargetVbvInitEnabled
+                    ? `Initial bucket fill before Frame 0 (${encoderName} default is ${params.defaultVbvInit}).`
+                    : `Omitted by default so FFmpeg uses ${encoderName}'s native vbv-init (${params.defaultVbvInit}).`}
                 />
               </>
             )}
@@ -502,7 +544,12 @@ const TargetSizeSettings = ({
                 min="0"
                 max="250"
                 step="5"
-                helperText="Frames inspected ahead to smooth spikes (40–50 recommended)."
+                enabled={settings.videoTargetRcLookaheadEnabled}
+                onToggleEnabled={enabled => set('videoTargetRcLookaheadEnabled', enabled)}
+                disabledText="FFmpeg default (omitted)"
+                helperText={settings.videoTargetRcLookaheadEnabled
+                  ? `Preset default is ${params.defaultRcLookahead} frames; 40–50 frames helps smooth VBV spikes.`
+                  : `Omitted by default so FFmpeg uses the preset's lookahead (${params.defaultRcLookahead} frames).`}
               />
             )}
 
@@ -516,7 +563,12 @@ const TargetSizeSettings = ({
                 min="0"
                 max="1"
                 step="0.05"
-                helperText="Bit allocation curve (0.60 default; higher favors complex scenes)."
+                enabled={settings.videoTargetQcompEnabled}
+                onToggleEnabled={enabled => set('videoTargetQcompEnabled', enabled)}
+                disabledText="FFmpeg default (omitted)"
+                helperText={settings.videoTargetQcompEnabled
+                  ? `${encoderName} default is ${params.defaultQcomp}; higher favors complex scenes.`
+                  : `Omitted by default so FFmpeg uses ${encoderName}'s native qcomp (${params.defaultQcomp}).`}
               />
             )}
 
@@ -529,7 +581,12 @@ const TargetSizeSettings = ({
                 onChange={v => set('videoTargetGop', v)}
                 min="1"
                 step="10"
-                helperText="Longer GOPs (240–300 frames) save bits on VOD uploads."
+                enabled={settings.videoTargetGopEnabled}
+                onToggleEnabled={enabled => set('videoTargetGopEnabled', enabled)}
+                disabledText="FFmpeg default (-g omitted)"
+                helperText={settings.videoTargetGopEnabled
+                  ? `Defaults to ${encoderName}'s native ${params.defaultGop} frames; 240–300 frames is typical for VOD.`
+                  : `Omitted by default so FFmpeg uses ${encoderName}'s native GOP (${params.defaultGop} frames).`}
               />
             )}
           </div>
