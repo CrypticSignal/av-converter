@@ -1,6 +1,29 @@
 import { FORMATS, type Codec, type FormatSettings } from '../config/formats';
 import { CONTAINERS, VIDEO_ENCODERS, type Container, containerHoldsAudio, originalContainerOf, videoAudioEncodingOf, videoContainerOf, videoEncoderOf } from '../config/videoEncoders';
 import { extensionOf } from '../utils/filename';
+import {
+  applyTargetSizeToEncoderArgs,
+  resolveAudioBudgetKbps,
+  resolveTargetSizeParams,
+  TWO_PASS_LOG_FILES,
+} from './targetSize';
+
+/** Multi-pass execution plan produced by 2-Pass ABR or CRF-First + 2-Pass Fallback methods. */
+export type MultiPassPlan =
+  | {
+      kind: 'two-pass';
+      pass1Args: string[];
+      pass2Args: string[];
+      passLogFiles: string[];
+    }
+  | {
+      kind: 'crf-then-two-pass';
+      crfArgs: string[];
+      pass1Args: string[];
+      pass2Args: string[];
+      maxBytes: number;
+      passLogFiles: string[];
+    };
 
 /**
  * The extension of the file that keeps the input's video: the input's own container, unless
@@ -97,6 +120,12 @@ export interface VideoEditOptions {
   fps?: number;
   /** Probed full input duration in seconds (used for target-size mode when not trimmed). */
   duration?: number;
+  /** False when ffprobe confirmed the input has no audio streams. */
+  hasAudioStream?: boolean;
+  /** Probed bitrate (in bits/sec) of the selected audio track(s), used when copying audio. */
+  audioBitrate?: number;
+  /** Number of audio tracks included in the output (defaults to 1). */
+  outputAudioTracks?: number;
 }
 
 /** Seconds as FFmpeg takes them: to the millisecond normally, or microsecond for exact IDR cuts. */
@@ -235,45 +264,6 @@ const withFilters = (encoderArgs: string[], filters: string[]): string[] => {
   return encoderArgs.map((arg, i) => (i === vf + 1 ? `${filters.join(',')},${arg}` : arg));
 };
 
-/** Estimate audio bitrate in kbps for target-size video bitrate budgeting. */
-const estimatedAudioKbps = (settings: FormatSettings, container: Container, originalContainer?: Container): number => {
-  if (!videoHasAudio(settings, originalContainer)) return 0;
-  if (settings.videoAudio === 'copy' && !CONTAINERS[container].noAudioCopy) return 128;
-  const encoding = videoAudioEncodingOf(settings, originalContainer);
-  if (!encoding) return 0;
-  const bitrateIdx = encoding.args.indexOf('-b:a');
-  if (bitrateIdx !== -1) {
-    const match = encoding.args[bitrateIdx + 1]?.match(/^(\d+)k$/i);
-    if (match) return Number(match[1]);
-  }
-  const codecIdx = encoding.args.indexOf('-c:a');
-  const codec = codecIdx !== -1 ? encoding.args[codecIdx + 1] : '';
-  if (codec.startsWith('pcm_')) return 1411;
-  if (codec === 'flac' || codec === 'alac') return 700;
-  return 160;
-};
-
-/** Replace CRF / default bitrate flags in encoder args with a target-size video bitrate budget. */
-const withTargetSizeArgs = (
-  encoderArgs: string[],
-  targetMb: number,
-  clipDurationSec: number,
-  audioKbps: number,
-): string[] => {
-  // Keep 4% headroom for container/muxing overhead so output stays close to or under targetMb.
-  const totalKbps = Math.floor((targetMb * 8192 * 0.96) / Math.max(clipDurationSec, 1));
-  const videoKbps = Math.max(100, totalKbps - audioKbps);
-  const stripped: string[] = [];
-  for (let i = 0; i < encoderArgs.length; i++) {
-    if (encoderArgs[i] === '-crf' || encoderArgs[i] === '-b:v') {
-      i++;
-      continue;
-    }
-    stripped.push(encoderArgs[i]);
-  }
-  return ['-b:v', `${videoKbps}k`, '-maxrate', `${videoKbps}k`, '-bufsize', `${videoKbps * 2}k`, ...stripped];
-};
-
 /**
  * Build the FFmpeg arguments that re-encode (or stream-copy) the first video stream of `inputFilename`
  * with the chosen video encoder, saved as `outputName` plus the container's extension. `threadArgs`
@@ -288,7 +278,7 @@ export const createVideoArgs = (
   threadArgs: string[] = [],
   trim?: Trim,
   edits?: VideoEditOptions,
-): { ffmpegArgs: string[]; outputFilename: string } => {
+): { ffmpegArgs: string[]; outputFilename: string; multiPass?: MultiPassPlan } => {
   const originalContainer = originalContainerOf(inputFilename);
   const encoderName = videoEncoderOf(settings);
   const encoder = VIDEO_ENCODERS[encoderName];
@@ -297,14 +287,34 @@ export const createVideoArgs = (
   checkAudioTrack(audioTrack, videoAllowsAllAudioTracks(settings, originalContainer));
 
   const isCopy = encoderName === 'copy';
+  const hasAudio = videoHasAudio(settings, originalContainer);
   // The first video stream. 'V' leaves out cover art, which isn't really video.
-  const args = ['-map', '0:V:0'];
-  if (videoHasAudio(settings, originalContainer)) {
+  const mapArgs = ['-map', '0:V:0'];
+  if (hasAudio) {
     // '?' allows inputs without audio.
-    args.push('-map', audioTrack === 'all' ? '0:a?' : `0:a:${audioTrack}?`);
+    mapArgs.push('-map', audioTrack === 'all' ? '0:a?' : `0:a:${audioTrack}?`);
   }
 
-  let encoderArgs = encoder.args?.(settings, containerName) ?? [];
+  const audioArgs: string[] = [];
+  if (hasAudio) {
+    if (settings.videoAudio === 'copy' && !container.noAudioCopy) {
+      audioArgs.push('-c:a', 'copy');
+    } else {
+      const audio = videoAudioEncodingOf(settings, originalContainer)!;
+      audioArgs.push(...audio.args);
+      // Some containers set the channels themselves (e.g. AMV is always mono).
+      if (!audio.args.includes('-ac')) audioArgs.push(...downmixArgs(audio.stereoOnly, settings.downmixToStereo));
+    }
+  }
+
+  // -ss before -i seeks the input (quickly, and still frame-accurate when re-encoding or on an IDR frame);
+  // -t then sets the output's length (omitted when cutting cleanly to the end of the file).
+  const { seek, length } = trimArgs(trim);
+  const effectiveThreads = isCopy ? [] : threadArgs;
+  const outputFilename = `${sanitizeFilename(outputName)}.${containerName}`;
+  const filters = isCopy ? [] : frameFilters(settings, edits);
+  const baseEncoderArgs = encoder.args?.(settings, containerName) ?? [];
+
   if (!isCopy && encoder.supportsTargetSize && settings.videoQualityMode === 'size') {
     const targetMb = Number(settings.videoTargetMb);
     if (!Number.isFinite(targetMb) || targetMb <= 0) {
@@ -314,32 +324,104 @@ export const createVideoArgs = (
     if (!clipDuration || clipDuration <= 0) {
       throw new Error('Target size requires knowing the video\'s duration. Wait for file information to load, or switch to Quality (CRF).');
     }
-    encoderArgs = withTargetSizeArgs(encoderArgs, targetMb, clipDuration, estimatedAudioKbps(settings, containerName, originalContainer));
+
+    const audioKbps = resolveAudioBudgetKbps(settings, containerName, {
+      originalContainer,
+      hasAudioStream: edits?.hasAudioStream,
+      audioBitrateBps: edits?.audioBitrate,
+      outputAudioTracks: edits?.outputAudioTracks,
+      hasVideoAudio: hasAudio,
+    });
+    let effectiveFps = edits?.fps;
+    try {
+      effectiveFps = resolveVideoFps(settings, edits?.fps) ?? edits?.fps;
+    } catch {
+      // Keep probed fps if custom fps is temporarily invalid while typing.
+    }
+
+    const params = resolveTargetSizeParams({
+      settings,
+      encoderName,
+      container: containerName,
+      clipDurationSec: clipDuration,
+      audioKbps,
+      fps: effectiveFps,
+    });
+    if (!params) {
+      throw new Error('Enter a valid target size in MB.');
+    }
+
+    const faststartArgs = containerName === 'mp4' || containerName === 'mov' ? ['-movflags', '+faststart'] : [];
+    const buildFinalArgs = (videoArgs: string[], extraOutputArgs: string[] = []): string[] => [
+      ...seek, '-i', inputFilename, ...effectiveThreads, ...length,
+      ...mapArgs, '-c:v', encoderName, ...withFilters(videoArgs, filters),
+      ...audioArgs, ...faststartArgs, ...extraOutputArgs, outputFilename,
+    ];
+    const buildPass1Args = (videoArgs: string[]): string[] => [
+      ...seek, '-i', inputFilename, ...effectiveThreads, ...length,
+      '-map', '0:V:0', '-c:v', encoderName, ...withFilters(videoArgs, filters),
+      '-an', '-f', 'null', '-',
+    ];
+
+    if (params.method === '2pass-abr') {
+      const pass1Args = buildPass1Args(applyTargetSizeToEncoderArgs(encoderName, baseEncoderArgs, params, '2pass-1'));
+      const pass2Args = buildFinalArgs(applyTargetSizeToEncoderArgs(encoderName, baseEncoderArgs, params, '2pass-2'));
+      return {
+        ffmpegArgs: pass2Args,
+        outputFilename,
+        multiPass: {
+          kind: 'two-pass',
+          pass1Args,
+          pass2Args,
+          passLogFiles: TWO_PASS_LOG_FILES,
+        },
+      };
+    }
+
+    if (params.method === 'crf-then-2pass') {
+      const crfArgs = buildFinalArgs(applyTargetSizeToEncoderArgs(encoderName, baseEncoderArgs, params, 'crf-pure'));
+      const pass1Args = buildPass1Args(applyTargetSizeToEncoderArgs(encoderName, baseEncoderArgs, params, '2pass-1'));
+      const pass2Args = buildFinalArgs(applyTargetSizeToEncoderArgs(encoderName, baseEncoderArgs, params, '2pass-2'));
+      return {
+        ffmpegArgs: crfArgs,
+        outputFilename,
+        multiPass: {
+          kind: 'crf-then-two-pass',
+          crfArgs,
+          pass1Args,
+          pass2Args,
+          maxBytes: params.maxBytes,
+          passLogFiles: TWO_PASS_LOG_FILES,
+        },
+      };
+    }
+
+    if (params.method === 'hard-cutoff') {
+      const videoArgs = applyTargetSizeToEncoderArgs(encoderName, baseEncoderArgs, params, 'hard-cutoff');
+      return {
+        ffmpegArgs: buildFinalArgs(videoArgs, ['-fs', String(params.fsBytes)]),
+        outputFilename,
+      };
+    }
+
+    const variant = params.method === 'strict-cbr'
+      ? 'strict-cbr'
+      : params.method === '1pass-abr'
+        ? '1pass-abr'
+        : 'capped-crf';
+    const videoArgs = applyTargetSizeToEncoderArgs(encoderName, baseEncoderArgs, params, variant);
+    return {
+      ffmpegArgs: buildFinalArgs(videoArgs),
+      outputFilename,
+    };
   }
 
-  const filters = isCopy ? [] : frameFilters(settings, edits);
-  args.push('-c:v', encoderName, ...withFilters(encoderArgs, filters));
+  const args = [...mapArgs, '-c:v', encoderName, ...withFilters(baseEncoderArgs, filters)];
   if (isCopy && trim?.frameCount && trim.frameCount > 0) {
     args.push('-frames:v', String(trim.frameCount));
   }
+  args.push(...audioArgs);
 
-  if (videoHasAudio(settings, originalContainer)) {
-    if (settings.videoAudio === 'copy' && !container.noAudioCopy) {
-      args.push('-c:a', 'copy');
-    } else {
-      const audio = videoAudioEncodingOf(settings, originalContainer)!;
-      args.push(...audio.args);
-      // Some containers set the channels themselves (e.g. AMV is always mono).
-      if (!audio.args.includes('-ac')) args.push(...downmixArgs(audio.stereoOnly, settings.downmixToStereo));
-    }
-  }
-
-  // -ss before -i seeks the input (quickly, and still frame-accurate when re-encoding or on an IDR frame);
-  // -t then sets the output's length (omitted when cutting cleanly to the end of the file).
-  const { seek, length } = trimArgs(trim);
-  const effectiveThreads = isCopy ? [] : threadArgs;
-
-  const outputFilename = `${sanitizeFilename(outputName)}.${containerName}`;
   return {
     ffmpegArgs: [...seek, '-i', inputFilename, ...effectiveThreads, ...length, ...args, outputFilename],
     outputFilename,
@@ -469,7 +551,7 @@ export const buildConversionArgs = ({
   threadArgs = [],
   trim,
   edits,
-}: ConversionArgsRequest): { ffmpegArgs: string[]; outputFilename: string } => {
+}: ConversionArgsRequest): { ffmpegArgs: string[]; outputFilename: string; multiPass?: MultiPassPlan } => {
   if (settings.outputType === 'image') {
     return createImageArgs(inputFilename, settings, outputName, {
       isVideoInput: !isImageInput,

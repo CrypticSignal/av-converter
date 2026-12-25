@@ -371,8 +371,8 @@ describe('video encoders', () => {
     ]);
   });
 
-  it('calculates video bitrate from target file size (MB), clip duration, and audio bitrate', () => {
-    const args = createVideoArgs(
+  it('defaults Target size mode to Single-Pass Capped CRF with guide VBV parameters and faststart', () => {
+    const result = createVideoArgs(
       'in.mp4',
       {
         ...DEFAULT_SETTINGS,
@@ -387,14 +387,59 @@ describe('video encoders', () => {
       0,
       [],
       { start: 10, end: 70 }, // 60s clip
-    ).ffmpegArgs;
-    // floor(10 * 8192 * 0.96 / 60) = 1310 kbps total -> 1310 - 128 = 1182k video
-    expect(args).toContain('-b:v');
-    expect(args[args.indexOf('-b:v') + 1]).toBe('1182k');
-    expect(args[args.indexOf('-maxrate') + 1]).toBe('1182k');
-    expect(args[args.indexOf('-bufsize') + 1]).toBe('2364k');
-    expect(args).not.toContain('-crf');
-    expect(args).toContain('-preset');
+    );
+    const args = result.ffmpegArgs;
+    expect(result.multiPass).toBeUndefined();
+    // Section 7 math: (10 * 0.95 * 8000 - 128*60) / (60 + 2) = 1101k maxrate, 2202k bufsize
+    expect(args[args.indexOf('-crf') + 1]).toBe('23');
+    expect(args[args.indexOf('-maxrate') + 1]).toBe('1101k');
+    expect(args[args.indexOf('-bufsize') + 1]).toBe('2202k');
+    expect(args[args.indexOf('-x264-params') + 1]).toContain('vbv-init=0.9');
+    expect(args[args.indexOf('-x264-params') + 1]).toContain('rc-lookahead=40');
+    expect(args[args.indexOf('-x264-params') + 1]).toContain('qcomp=0.6');
+    expect(args[args.indexOf('-g') + 1]).toBe('240');
+    expect(args[args.indexOf('-movflags') + 1]).toBe('+faststart');
+  });
+
+  it('generates multi-pass plans for 2-Pass ABR and CRF-First + 2-Pass Fallback, plus 1-Pass ABR, Strict CBR, and Hard Cutoff (-fs)', () => {
+    const base: Partial<FormatSettings> = {
+      outputType: 'video',
+      videoEncoder: 'libx264',
+      videoContainer: 'mp4',
+      videoQualityMode: 'size',
+      videoTargetMb: '10',
+      aacBitrate: '128',
+    };
+    const clip = { start: 0, end: 60 };
+
+    // 2-Pass ABR
+    const twoPass = createVideoArgs('in.mp4', { ...DEFAULT_SETTINGS, ...base, videoSizeMethod: '2pass-abr' }, 'out', 0, [], clip);
+    expect(twoPass.multiPass?.kind).toBe('two-pass');
+    if (twoPass.multiPass?.kind === 'two-pass') {
+      expect(twoPass.multiPass.pass1Args).toEqual(expect.arrayContaining(['-b:v', '1138k', '-pass', '1', '-an', '-f', 'null', '-']));
+      expect(twoPass.multiPass.pass2Args).toEqual(expect.arrayContaining(['-b:v', '1138k', '-pass', '2', '-c:a', 'aac', 'out.mp4']));
+      expect(twoPass.multiPass.pass2Args).not.toContain('-maxrate');
+    }
+
+    // CRF-First + 2-Pass Fallback
+    const crfFallback = createVideoArgs('in.mp4', { ...DEFAULT_SETTINGS, ...base, videoSizeMethod: 'crf-then-2pass' }, 'out', 0, [], clip);
+    expect(crfFallback.multiPass?.kind).toBe('crf-then-two-pass');
+    if (crfFallback.multiPass?.kind === 'crf-then-two-pass') {
+      expect(crfFallback.multiPass.maxBytes).toBe(10_000_000);
+      expect(crfFallback.multiPass.crfArgs).toEqual(expect.arrayContaining(['-crf', '23', 'out.mp4']));
+      expect(crfFallback.multiPass.pass1Args).toEqual(expect.arrayContaining(['-b:v', '1138k', '-pass', '1']));
+    }
+
+    // Hard Cutoff (-fs)
+    const hardCutoff = createVideoArgs('in.mp4', {
+      ...DEFAULT_SETTINGS,
+      ...base,
+      videoEncoder: 'libvpx-vp9',
+      videoContainer: 'webm',
+      videoSizeMethod: 'hard-cutoff',
+      videoTargetFsMb: '7.5',
+    }, 'out', 0, [], clip);
+    expect(hardCutoff.ffmpegArgs).toEqual(expect.arrayContaining(['-crf', '31', '-b:v', '0', '-fs', '7500000', 'out.webm']));
   });
 
   it('rejects target size mode when duration is unknown or target MB is invalid', () => {

@@ -16,7 +16,7 @@ import DownmixControl from './DownmixControl';
 import SelectField from '../ui/SelectField';
 import SettingNote from '../ui/SettingNote';
 import Subsection from '../ui/Subsection';
-import TextField from '../ui/TextField';
+import TargetSizeSettings from './TargetSizeSettings';
 
 interface Props {
   settings: FormatSettings;
@@ -51,11 +51,29 @@ export const VideoFormatPicker = ({ settings, set, originalContainer }: Props) =
 };
 
 /** The "Encoder settings" step for video: quality/target size, frame rate and size, and audio. */
-export const VideoEncoderSettings = ({ settings, set, originalContainer, audioTrackPicker, hasDuration = true }: Props & {
+export const VideoEncoderSettings = ({
+  settings,
+  set,
+  originalContainer,
+  audioTrackPicker,
+  clipDuration,
+  probedFps,
+  probedHeight,
+  hasAudioStream,
+  audioBitrate,
+  outputAudioTracks,
+  estimatedOutputBytes,
+}: Props & {
   /** The audio track picker, when the file has several audio tracks. */
   audioTrackPicker: React.ReactNode;
-  /** Whether the video's duration is known (needed for target-size bitrate calculation). */
-  hasDuration?: boolean;
+  /** Active clip duration in seconds (trimmed range if set, otherwise probed full duration). */
+  clipDuration?: number;
+  probedFps?: number;
+  probedHeight?: number;
+  hasAudioStream?: boolean;
+  audioBitrate?: number;
+  outputAudioTracks?: number;
+  estimatedOutputBytes?: number | null;
 }) => {
   const encoderName = videoEncoderOf(settings);
   const encoder = VIDEO_ENCODERS[encoderName];
@@ -86,24 +104,18 @@ export const VideoEncoderSettings = ({ settings, set, originalContainer, audioTr
     )}
 
     {usesTargetSize ? (
-      <>
-        <TextField
-          id="video_target_mb"
-          label="Target file size (MB)"
-          type="number"
-          min="0.5"
-          step="0.5"
-          value={settings.videoTargetMb}
-          onChange={e => set('videoTargetMb', e.target.value)}
-          className="mx-auto my-3 max-w-80"
-          helperText="Sets the video bitrate from the clip's duration minus audio, keeping a small margin for container overhead (useful for Discord/email limits)."
-        />
-        {!hasDuration && (
-          <SettingNote>
-            Waiting for the video&apos;s duration so the bitrate can be calculated.
-          </SettingNote>
-        )}
-      </>
+      <TargetSizeSettings
+        settings={settings}
+        set={set}
+        originalContainer={originalContainer}
+        clipDuration={clipDuration}
+        probedFps={probedFps}
+        probedHeight={probedHeight}
+        hasAudioStream={hasAudioStream}
+        audioBitrate={audioBitrate}
+        outputAudioTracks={outputAudioTracks}
+        estimatedOutputBytes={estimatedOutputBytes}
+      />
     ) : (
       encoder.Panel && <encoder.Panel settings={settings} set={set} />
     )}

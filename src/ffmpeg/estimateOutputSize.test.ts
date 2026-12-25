@@ -27,22 +27,75 @@ describe('estimateOutputBytes', () => {
     expect(trimmed).toBe(600_000);
   });
 
-  it('returns the exact target size in bytes when video target-size mode is selected', () => {
-    const est = estimateOutputBytes({
+  it('updates target-size estimates dynamically for constraining methods and edited -maxrate, -bufsize, vbv-init, -b:v, and -fs', () => {
+    const common = {
       fileSize: 100_000_000,
-      codec: 'MP3',
-      settings: {
-        ...DEFAULT_SETTINGS,
-        outputType: 'video',
-        videoEncoder: 'libx264',
-        videoQualityMode: 'size',
-        videoTargetMb: '8',
-      },
+      codec: 'MP3' as const,
       hasVideoStream: true,
       isImageInput: false,
       duration: 60,
-    });
-    expect(est).toBe(8 * 1024 * 1024);
+    };
+    const baseSettings = {
+      ...DEFAULT_SETTINGS,
+      outputType: 'video' as const,
+      videoEncoder: 'libx264',
+      videoContainer: 'mp4',
+      videoQualityMode: 'size' as const,
+      videoTargetMb: '10',
+      aacBitrate: '128',
+    };
+
+    // Default Single-Pass Capped CRF stays safely under 10 MB decimal cap.
+    const cappedDefault = estimateOutputBytes({ ...common, settings: { ...baseSettings, videoSizeMethod: 'capped-crf' } })!;
+    expect(cappedDefault).toBeGreaterThan(9_000_000);
+    expect(cappedDefault).toBeLessThanOrEqual(10_000_000);
+
+    // Raising -maxrate, -bufsize, or lowering vbv-init immediately updates the estimated size.
+    const higherMaxrate = estimateOutputBytes({
+      ...common,
+      settings: { ...baseSettings, videoSizeMethod: 'capped-crf', videoTargetMaxrate: '1600' },
+    })!;
+    expect(higherMaxrate).toBeGreaterThan(cappedDefault);
+
+    const largerBuf = estimateOutputBytes({
+      ...common,
+      settings: { ...baseSettings, videoSizeMethod: 'capped-crf', videoTargetBufsize: '6000' },
+    })!;
+    expect(largerBuf).toBeGreaterThan(cappedDefault);
+
+    const lowerVbvInit = estimateOutputBytes({
+      ...common,
+      settings: { ...baseSettings, videoSizeMethod: 'capped-crf', videoTargetVbvInit: '0.4' },
+    })!;
+    expect(lowerVbvInit).toBeLessThan(cappedDefault);
+
+    // Simple clip (4 MB source -> 10 MB target): Capped CRF & CRF-First avoid bloating, while 2-Pass ABR fills the budget.
+    const simpleCapped = estimateOutputBytes({
+      ...common,
+      fileSize: 4_000_000,
+      settings: { ...baseSettings, videoSizeMethod: 'capped-crf' },
+    })!;
+    const simple2Pass = estimateOutputBytes({
+      ...common,
+      fileSize: 4_000_000,
+      settings: { ...baseSettings, videoSizeMethod: '2pass-abr' },
+    })!;
+    expect(simpleCapped).toBeLessThan(6_000_000);
+    expect(simple2Pass).toBeGreaterThan(9_000_000);
+
+    // Editing -b:v in 2-Pass ABR updates the estimate.
+    const higherAbr = estimateOutputBytes({
+      ...common,
+      settings: { ...baseSettings, videoSizeMethod: '2pass-abr', videoTargetBitrate: '1800' },
+    })!;
+    expect(higherAbr).toBeGreaterThan(simple2Pass);
+
+    // Hard Cutoff (-fs) respects edited -fs cap in decimal MB.
+    const fsCut = estimateOutputBytes({
+      ...common,
+      settings: { ...baseSettings, videoSizeMethod: 'hard-cutoff', videoTargetFsMb: '6' },
+    })!;
+    expect(fsCut).toBe(6_000_000);
   });
 
   it('scales video CRF estimates down when resolution, FPS, or CRF decreases quality', () => {

@@ -9,16 +9,16 @@
 import React, { useState, useRef, useEffect, useCallback } from 'react';
 import type { ConvertedFile } from '../ffmpeg/convertFile';
 import OperationStatus from '../components/OperationStatus';
-import { formatBytes } from '../utils/progress';
+import { formatBytes, formatDecimalBytes } from '../utils/progress';
 import {
   allowsAllAudioTracks,
   buildConversionArgs,
   videoHasAudio,
   type AudioTrack,
   type CropRect,
+  type MultiPassPlan,
   type Trim,
 } from '../ffmpeg/createFFmpegArgs';
-import { formatCommand } from '../ffmpeg/parseArgs';
 import { extractManualTail, manualCommandArgs, videoThreadArgs } from '../ffmpeg/manualCommand';
 import { estimateOutputBytes } from '../ffmpeg/estimateOutputSize';
 import { withoutExtension } from '../utils/filename';
@@ -28,7 +28,7 @@ import { isImageFile, isVideoFile } from '../utils/fileType';
 import { isHeifFile } from '../utils/heif';
 import { freeOutputSpace, removeAbandonedOutputs } from '../ffmpeg/outputStorage';
 import { buildCutPoints, snapTrimToCutPoints } from '../ffmpeg/trimUtils';
-import { useConversion } from '../hooks/useConversion';
+import { formatConversionCommand, useConversion } from '../hooks/useConversion';
 import { useFallbackVideoPreview } from '../hooks/useFallbackVideoPreview';
 import { useFFmpegWorker } from '../hooks/useFFmpegWorker';
 import { useMediaProbe } from '../hooks/useMediaProbe';
@@ -285,6 +285,16 @@ const ConverterPage = (): React.JSX.Element => {
   // Picking a video container sets its default audio handling.
   useVideoAudioDefault(settings, updateSetting, originalContainer);
 
+  const selectedAudioStreams = effectiveAudioTrack === 'all'
+    ? audioStreams
+    : audioStreams[effectiveAudioTrack] ? [audioStreams[effectiveAudioTrack]] : [];
+  const hasProbedAudioStream = mediaInfo ? audioStreams.length > 0 : undefined;
+  const selectedAudioBitrate = sumStreamBitrates(selectedAudioStreams);
+  const outputAudioTracks = selectedAudioStreams.length > 0 ? selectedAudioStreams.length : 1;
+  const activeClipDuration = effectiveTrim
+    ? Math.max(0.1, effectiveTrim.end - effectiveTrim.start)
+    : mediaInfo?.duration;
+
   /** Shared argument builder used by both the live command preview and actual conversion. */
   const buildArgsForFile = (targetFile: File, targetOutputName: string) =>
     buildConversionArgs({
@@ -305,6 +315,9 @@ const ConverterPage = (): React.JSX.Element => {
         height: videoStream?.height,
         fps: videoStream?.fps,
         duration: mediaInfo?.duration,
+        hasAudioStream: hasProbedAudioStream,
+        audioBitrate: selectedAudioBitrate,
+        outputAudioTracks,
       },
     });
 
@@ -315,8 +328,9 @@ const ConverterPage = (): React.JSX.Element => {
       const result = buildArgsForFile(inputFile, outputName.trim());
       return {
         args: result.ffmpegArgs,
+        multiPass: result.multiPass,
         outputFilename: result.outputFilename,
-        command: `ffmpeg ${formatCommand(result.ffmpegArgs)}`,
+        command: formatConversionCommand(result.ffmpegArgs, result.multiPass),
       };
     } catch {
       return null;
@@ -324,9 +338,6 @@ const ConverterPage = (): React.JSX.Element => {
   })();
 
   // Rough output size estimate shown near the output filename as settings change.
-  const selectedAudioStreams = effectiveAudioTrack === 'all'
-    ? audioStreams
-    : audioStreams[effectiveAudioTrack] ? [audioStreams[effectiveAudioTrack]] : [];
   const estimatedOutputBytes = inputFile && !isManualMode
     ? estimateOutputBytes({
         fileSize: inputFile.size,
@@ -335,10 +346,10 @@ const ConverterPage = (): React.JSX.Element => {
         hasVideoStream,
         isImageInput,
         originalContainer,
-        hasAudioStream: mediaInfo ? audioStreams.length > 0 : undefined,
-        audioBitrate: sumStreamBitrates(selectedAudioStreams),
+        hasAudioStream: hasProbedAudioStream,
+        audioBitrate: selectedAudioBitrate,
         inputAudioBitrate: sumStreamBitrates(audioStreams),
-        outputAudioTracks: selectedAudioStreams.length > 0 ? selectedAudioStreams.length : 1,
+        outputAudioTracks,
         duration: mediaInfo?.duration,
         width: videoStream?.width,
         height: videoStream?.height,
@@ -481,10 +492,13 @@ const ConverterPage = (): React.JSX.Element => {
 
     let ffmpegArgs: string[];
     let outputFilename: string;
+    let multiPass: MultiPassPlan | undefined;
     try {
-      ({ ffmpegArgs, outputFilename } = isManualMode
-        ? manualCommandArgs(inputFile.name, manualCommandInput)
-        : buildArgsForFile(inputFile, outputName.trim()));
+      if (isManualMode) {
+        ({ ffmpegArgs, outputFilename } = manualCommandArgs(inputFile.name, manualCommandInput));
+      } else {
+        ({ ffmpegArgs, outputFilename, multiPass } = buildArgsForFile(inputFile, outputName.trim()));
+      }
     } catch (error) {
       setAlert({ severity: 'error', message: (error as Error).message });
       return;
@@ -495,6 +509,7 @@ const ConverterPage = (): React.JSX.Element => {
     startConversion({
       file: inputFile,
       ffmpegArgs,
+      multiPass,
       outputFilename,
       knownTimeline: !isManualMode && !isImageOutput,
       outputDuration: !isManualMode && !isImageOutput && effectiveTrim ? effectiveTrim.end - effectiveTrim.start : undefined,
@@ -660,7 +675,13 @@ const ConverterPage = (): React.JSX.Element => {
                         set={updateSetting}
                         originalContainer={originalContainer}
                         audioTrackPicker={audioTrackPicker}
-                        hasDuration={Boolean(effectiveTrim || mediaInfo?.duration)}
+                        clipDuration={activeClipDuration}
+                        probedFps={videoStream?.fps}
+                        probedHeight={videoStream?.height}
+                        hasAudioStream={hasProbedAudioStream}
+                        audioBitrate={selectedAudioBitrate}
+                        outputAudioTracks={outputAudioTracks}
+                        estimatedOutputBytes={estimatedOutputBytes}
                       />
                     : <audioFormat.Panel settings={settings} set={updateSetting} />}
 
@@ -690,7 +711,11 @@ const ConverterPage = (): React.JSX.Element => {
                     <span className="flex flex-wrap items-center justify-between gap-2 tabular-nums">
                       {commandPreview && <span className="font-mono text-slate-300 truncate">{commandPreview.outputFilename}</span>}
                       {estimatedOutputBytes !== null && (
-                        <span className="text-slate-400">Est. ~{formatBytes(estimatedOutputBytes)}</span>
+                        <span className="text-slate-400">
+                          Est. ~{isVideoOutput && settings.videoQualityMode === 'size' && settings.videoTargetUnit === 'decimal'
+                            ? formatDecimalBytes(estimatedOutputBytes)
+                            : formatBytes(estimatedOutputBytes)}
+                        </span>
                       )}
                     </span>
                   )}
