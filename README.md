@@ -2,7 +2,7 @@
 
 # AV converter
 
-Convert audio and video files right in your browser using FFmpeg and WebAssembly. Your file is not uploaded.
+Convert audio, video and image files right in your browser using FFmpeg and WebAssembly. Your file is not uploaded.
 
 **Try this web app at [av-converter.com](https://av-converter.com)**
 
@@ -29,10 +29,6 @@ Convert audio and video files right in your browser using FFmpeg and WebAssembly
 - [Run locally](#run-locally)
   - [With Docker](#with-docker)
   - [Without Docker](#without-docker)
-- [Video Downloader](#video-downloader)
-  - [YouTube cookies](#youtube-cookies)
-  - [Password](#password)
-  - [Limits](#limits)
 - [Production](#production)
 - [Tests](#tests)
 - [Code layout](#code-layout)
@@ -40,30 +36,37 @@ Convert audio and video files right in your browser using FFmpeg and WebAssembly
 
 ## Audio/Video Converter
 
-Convert audio and video files in your browser. The conversion runs on your device with FFmpeg compiled to WebAssembly, so your file is not uploaded.
+Convert audio, video and image files in your browser. The conversion runs on your device with FFmpeg compiled to WebAssembly, so your file is not uploaded.
+
+Once a file is chosen, the page probes its container, duration, streams, video frame rate and bitrate control mode (CBR/ABR/VBR), shows a live FFmpeg command preview and estimated output size as you adjust settings, and lets you preview, re-download or chain the converted output straight back in as the next input.
 
 ### Audio
 
-Convert a file, or the audio in a video, to AAC, AC3, ALAC, DTS, FLAC, MP3, Opus, Vorbis or WAV, each with its own settings (such as bitrate).
+Convert a file, or the audio in a video, to AAC, AC3, ALAC, CAF, DTS, FLAC, MKA, MP3, Opus, Vorbis or WAV, each with its own settings (such as bitrate or compression level).
 
 - The output contains exactly one audio track: the first, unless you pick another once the file's information has loaded (the picker appears for files with several).
 - MKA, and outputs that keep the video, can instead hold all audio tracks. MKA does so by default.
 - Keeping the video copies it unchanged, into the input's own container (e.g. MP4 stays MP4) when that container can hold the chosen audio format, and into MKV otherwise. For MKV to MKV it also copies the subtitles and attachments.
+- Formats that re-encode audio offer a **Downmix to stereo** option; formats that hold at most two channels (such as MP3) always downmix to stereo.
 
 ### Video
 
-Choose **Video** instead of Audio to re-encode the video with any of the video encoders in FFmpeg's WebAssembly build (H.264, H.265, AV1, VP8, VP9, MPEG-4, Theora, ProRes, DNxHR, FFV1, GIF, animated WebP and PNG, and many older, uncompressed and image codecs).
+Choose **Video** to stream-copy (**Copy video**, remuxing without re-encoding) or re-encode the video with any of the video encoders in FFmpeg's WebAssembly build (H.264, H.265, AV1, VP8, VP9, MPEG-4, Theora, ProRes, DNxHR, FFV1, GIF, animated WebP and PNG, and many older, uncompressed and image codecs).
 
-- **Containers and quality:** each encoder offers only the containers it can be written to, and has its own quality settings where it has any.
-- **Audio:** it can be re-encoded to any audio format the container can hold, with that format's settings (AAC by default where the container allows it), left as it is (the default for MKV and NUT, which hold almost any audio format), or removed. Audio formats that hold at most two channels, such as MP3, always downmix audio with more to stereo.
-- **Size and frame rate:** every encoder can change the frame rate, width and height (all "Original" by default; with only the width or the height set, the other keeps the aspect ratio). Encoders that only allow certain frame sizes (such as DV, H.261 and H.263) resize the video to fit.
-- **Trimming:** to convert only part of the video, drag the start and end handles under the video preview. Browsers can't preview every format FFmpeg reads, but the handles still work then.
+- **Containers and quality:** each encoder offers only the containers it can be written to, plus **Original** when the input's container is supported. Encoders have their own quality settings where applicable. CRF-based encoders (H.264, H.265, VP9, VP8, AV1) also support **Target size (MB)** mode (decimal MB or binary MiB), with six file-size constraining methods (Single-Pass Capped CRF, CRF-First + 2-Pass Fallback, 2-Pass ABR, Single-Pass ABR, Strict CBR and Hard Cutoff `-fs`) and editable VBV/rate-control parameters with auto-calculated defaults.
+- **Audio:** it can be re-encoded to any audio format the container can hold, with that format's settings (AAC by default where the container allows it), left as it is (the default when keeping the input's **Original** container, as well as for MKV and NUT, which hold almost any audio format), or removed. Audio formats that hold at most two channels, such as MP3, always downmix audio with more to stereo.
+- **Size and frame rate:** every re-encoding video encoder can change the frame rate (presets or custom) and width/height (presets, 50%/25%, or custom; with only the width or the height set, the other keeps the aspect ratio). Encoders that only allow certain frame sizes (such as DV, H.261 and H.263) resize the video to fit.
+- **Trimming, cropping and rotating:** expand the optional editor step to trim audio or video, or crop and rotate re-encoded video. For video outputs, **Use IDR frames / keyframes** snaps trim handles to strict IDR keyframes for lossless cutting (and switches the video encoder to Copy video). When a browser can't play a video format natively, the editor can generate a playable MP4 preview in-browser.
 
 AV1 can be encoded with libaom or SVT-AV1, and AV1 input is decoded with dav1d (the FFmpeg cores in `vendor/ffmpeg-core` include all three; see its README). libaom is the first choice, because it was faster in our benchmarks in the browser (the numbers are in the [FFmpeg core README](vendor/ffmpeg-core/README.md)) and also works without multi-threading. SVT-AV1 and H.265 need a browser that allows multi-threading (the page must be cross-origin isolated).
 
+### Image
+
+Choose **Image** (or **Image (frame)** for a video input) to convert images — including HEIC/HEIF, decoded lazily in the browser with `libheif-js` — or capture a frame from a video to WebP, PNG, JPEG or GIF, with quality control for lossy formats, resizing, cropping and rotating.
+
 ### Manual command
 
-Tick **Write my own FFmpeg command** to type everything after `ffmpeg -i <input>` yourself. Manual command mode uses your own stream mapping.
+Tick **Write my own FFmpeg command** (or click **Edit in manual mode** on the live command preview) to type everything after `ffmpeg -i <input>` yourself. Manual command mode uses your own stream mapping.
 
 ### File size and memory
 
@@ -100,57 +103,18 @@ The "ran out of memory" results are therefore only a limit for a browser that ha
 docker compose -f docker/dev/docker-compose.yml up --build --watch
 ```
 
-Open http://localhost:3000. Watch mode syncs frontend changes and restarts or rebuilds services when needed. Downloader rebuilds interrupt active downloads and recordings. Restart the command after changing the Compose configuration.
+(Or `yarn docker-dev`.) Open http://localhost:3000. Watch mode syncs frontend changes and restarts or rebuilds services when needed. Restart the command after changing the Compose configuration.
 
 ### Without Docker
 
-Install Python 3.12+, Node.js 26+, Yarn, and FFmpeg, with the executables on your PATH. Start the backend:
-
-```sh
-python -m pip install -r downloader/requirements.txt
-python downloader/server.py
-```
-
-In another terminal, start the frontend:
+Install Node.js 22.18+ (26 recommended) and Yarn, then start the development server:
 
 ```sh
 yarn install
 yarn dev
 ```
 
-Open http://localhost:3000. Vite proxies download requests to http://127.0.0.1:8000; set `DOWNLOADER_URL` to use another backend. Local downloads need the Vite development server, not the static preview server.
-
-## Video Downloader
-
-A separate page at `/download` that downloads a video or its audio from a link, using [yt-dlp](https://github.com/yt-dlp/yt-dlp) on the server. Unlike the converter, it runs on the server and is protected by a password. It isn't linked from the site.
-
-**To use it:** open `/download`, enter the password and the video's URL, choose what to download (best quality, audio only, MP4 or MP3), and click **Download**. Keep the page open until the file is ready.
-
-### YouTube cookies
-
-If YouTube asks yt-dlp to sign in, export your YouTube cookies in Netscape format and save them as `cookies.txt` in the project root. Without the file, downloads are anonymous. Cookies are login credentials, so never commit them, and expect to replace them when they expire.
-
-### Password
-
-Every download needs the downloader's password.
-
-**How it works**: the password's SHA-256 hash is kept on the server, in `downloader-password.env` in the project root, and never committed. Docker Compose passes it to the downloader as the `DOWNLOADER_PASSWORD_SHA256` environment variable. The download page sends the password with each download request, and the downloader hashes it and compares it with the saved hash. If no hash is set, every download is refused.
-
-**To set or change the password**, run this on the server, from the project root:
-
-```sh
-python3 set_password.py
-```
-
-It asks for the new password, saves its hash, and restarts the downloader if it's running, so the new password applies straight away. `setup.sh` runs it the first time, and `deploy.py` stops if no password has been set.
-
-Locally, run `python3 set_password.py` too. The Docker setup picks the file up automatically; without Docker, start the backend with `env $(cat downloader-password.env) python downloader/server.py`.
-
-### Limits
-
-At most three downloads run at once (set `MAX_CONCURRENT_DOWNLOADS` to change it); further requests are refused until one finishes. In production, Nginx also lets each IP address start at most 10 downloads a minute (with a burst of 5), which limits password guessing. Downloads have no file-size limit, and live recordings have no duration limit. A download stops if free disk space drops below 1 GiB.
-
-A completed download is kept for up to ten minutes. Its link can be used once; the file is removed when that transfer ends, or when the link expires.
+Open http://localhost:3000.
 
 ## Production
 
@@ -164,7 +128,15 @@ It installs Docker and Node.js, opens ports 80 and 443, builds the site, gets a 
 
 **Updates**: run `yarn deploy` (or `python3 deploy.py`). It pulls the latest code, rebuilds the backend images and the website, restarts what changed and reloads Nginx. Each step is commented in `deploy.py`. There is no automatic rollback, and active downloads are interrupted.
 
-Production requires `cookies.txt` in the project root (`setup.sh` creates an empty one). After replacing it, run:
+**Downloader password**: `setup.sh` sets the downloader password on first setup (saved as a SHA-256 hash in `downloader-password.env`, never committed), and `deploy.py` stops if no password has been set. To set or change it on the server, run from the project root:
+
+```sh
+python3 set_password.py
+```
+
+It saves the hash and restarts the downloader if it's running so the new password applies straight away.
+
+**YouTube cookies**: production requires `cookies.txt` in the project root (`setup.sh` creates an empty one; never commit it). After replacing it, run:
 
 ```sh
 docker compose -f docker/prod/docker-compose.yml up -d downloader
@@ -172,13 +144,7 @@ docker compose -f docker/prod/docker-compose.yml up -d downloader
 
 ## Tests
 
-Run backend tests (offline; yt-dlp is never run):
-
-```sh
-python -m unittest discover -s downloader -p "test_*.py"
-```
-
-Run frontend tests:
+Run frontend unit tests:
 
 ```sh
 yarn test
@@ -190,10 +156,10 @@ Lint the frontend with ESLint, including React's hooks rules, and type-check the
 yarn lint
 ```
 
-Three scripts in `scripts/` test or measure the converter in a real browser (Chromium, through Playwright), against the production build. CI doesn't run them:
+Four scripts in `scripts/` test or measure the converter in a real browser (Chromium, through Playwright). CI doesn't run them:
 
 ```sh
-yarn build
+yarn build                        # needed by test-keep-video and measure-memory
 npx playwright install chromium   # once
 
 # Tests "Keep the video" for every container and audio format that offers it.
@@ -203,14 +169,18 @@ node scripts/test-keep-video.ts
 # Checks which video encoders hang on the multi-threaded core without -threads 4.
 node scripts/test-threads.ts path/to/video.mp4
 
+# Verifies constrained file-size encoding, CBR filler padding, native encoder defaults,
+# and container muxing overhead against the vendored multi-threaded core.
+node scripts/test-target-size.ts
+
 # Measures the browser's memory use while converting large files (see "File size and memory").
 # Needs ffmpeg on your PATH, and Linux.
 node scripts/measure-memory.ts
 ```
 
-All three print one line per case and a summary. `test-keep-video` exits with 1 if any case fails; `--containers mp4,avi` and `--formats AAC,MP3` limit what it tests. `test-threads` also takes `--only libx264,gif`, `--rounds` and `--timeout`. `measure-memory` takes `--sizes 300,600` (in MiB), `--conversions wav,keep-video`, `--output disk,memory` and `--runs`. Each script's header comment lists all its options.
+All four print one line per case and a summary. `test-keep-video` exits with 1 if any case fails; `--containers mp4,avi` and `--formats AAC,MP3` limit what it tests. `test-threads` also takes `--only libx264,gif`, `--rounds` and `--timeout`. `test-target-size` takes `--json` to write results to a JSON file. `measure-memory` takes `--sizes 300,600` (in MiB), `--conversions wav,keep-video`, `--output disk,memory` and `--runs`. Each script's header comment lists all its options.
 
-GitHub Actions runs both suites, the linter (which also type-checks the scripts) and the frontend build on every push to master and on pull requests.
+GitHub Actions runs the frontend build, linter (which also type-checks the scripts) and test suites on every push to master and on pull requests.
 
 ## Code layout
 
@@ -218,29 +188,27 @@ GitHub Actions runs both suites, the linter (which also type-checks the scripts)
 | --- | --- |
 | `src/config/formats.tsx` | One entry per audio output format: its label, extension, FFmpeg arguments and settings panel, plus shared `FormatSettings`. |
 | `src/config/videoEncoders.tsx` | One entry per video encoder: its label, the containers it can be written to, its FFmpeg arguments and settings panel. |
-| `src/components/ui/` | Reusable domain-agnostic UI primitives (alert, button, choice group, select, slider, progress bar, text field, subsection). |
-| `src/components/converter/` | Converter-specific controls: file picker, media info, media editor (trim/frame/crop/rotate), video/image settings, command preview, and output preview. |
+| `src/components/ui/` | Reusable domain-agnostic UI primitives (alert, button, choice group, select, slider, progress bar, text field, subsection, radio). |
+| `src/components/converter/` | Converter-specific controls: file picker, media info, media editor (trim/frame/crop/rotate), video/image/target-size settings, command preview, and output preview. |
 | `src/components/` | App-wide layout and status components (`RootLayout`, `Navbar`, `OperationStatus`). |
-| `src/hooks/` | Stateful converter hooks for the FFmpeg worker, file/IDR probing, fallback video previewing, and conversion lifecycle. |
+| `src/hooks/` | Stateful converter hooks for the FFmpeg worker, file/IDR probing, fallback video previewing, default video audio handling, and conversion lifecycle. |
 | `src/ffmpeg/createFFmpegArgs.ts` | Builds the full FFmpeg command: which streams to include (`-map`), the format's arguments, visual filters, and shared options. |
-| `src/ffmpeg/convertFile.ts` | Runs FFmpeg (WebAssembly) in the browser and downloads the result. |
+| `src/ffmpeg/targetSize.ts` | Constrained file-size encoding methods, VBV/rate-control defaults, and target-size FFmpeg argument builders. |
+| `src/ffmpeg/convertFile.ts` | Runs FFmpeg (WebAssembly) in the browser, selects the core (`mt` → `jspi` → `st`), and downloads the result. |
 | `src/ffmpeg/ffmpegWorker.ts` | The worker that runs the FFmpeg core: a copy of ffmpeg.wasm's own, which can also mount a folder whose file is kept on disk. |
-| `src/ffmpeg/diskFileSystem.ts` | The file system behind that folder: it passes FFmpeg's reads and writes to a file in the browser's private storage, so the converted file isn't held in memory. |
-| `src/ffmpeg/outputStorage.ts` | The page's side of the private storage: where converted files go, reading one back to download it, and deleting them. |
-| `src/ffmpeg/manualCommand.ts` | Checks and builds the arguments for a manual FFmpeg command. |
+| `src/ffmpeg/ffmpegFs.ts`, `diskFileSystem.ts`, `outputStorage.ts` | Virtual filesystem mounting (WORKERFS for read-only inputs, OPFS/DISK_FS for disk-backed outputs) and private storage management so converted files aren't held in memory. |
+| `src/ffmpeg/manualCommand.ts`, `parseArgs.ts` | Splits, checks and builds the arguments for a manual FFmpeg command. |
 | `src/ffmpeg/probeFile.ts`, `bitrateMode.ts` | Reads duration, streams, bitrate control mode (CBR/ABR/VBR), and strict IDR keyframes with ffprobe. |
 | `src/ffmpeg/videoPreview.ts`, `estimateOutputSize.ts`, `trimUtils.ts` | Fallback MP4 preview generation, live output size estimation, and IDR cut-point/trim math. |
-| `src/utils/` | General browser and file helpers (`filename`, `fileType`, `mimeType`, `heif`, `progress`, `savedSettings`, `downloadFile`, `logVisit`). |
+| `src/utils/` | General browser and file helpers (`filename`, `fileType`, `mimeType`, `heif`, `progress`, `savedSettings`, `unfinishedConversion`, `downloadFile`, `logVisit`). |
 | `src/pages/ConverterPage.tsx` | The converter page. |
-| `src/pages/DownloadPage.tsx` | The video downloader page, which streams progress from the backend. |
 | `scripts/test-keep-video.ts` | Tests "Keep the video" for every container and audio format that offers it, in Chromium (see Tests). |
 | `scripts/test-threads.ts` | Checks which video encoders need `-threads 4` on the multi-threaded FFmpeg core, in Chromium (see Tests). |
+| `scripts/test-target-size.ts` | Verifies constrained file-size encoding, CBR filler padding, native encoder defaults, and container muxing overhead against the vendored multi-threaded core (see Tests). |
 | `scripts/measure-memory.ts` | Measures the browser's memory use while converting large files, with the converted file on disk and in memory, in Chromium (see Tests). |
-| `downloader/server.py` | The yt-dlp backend. |
-| `set_password.py` | Sets the downloader's password, saving its hash in `downloader-password.env`. |
 | `docker/prod/nginx.conf`, `nginx-http.conf` | Nginx for HTTPS, and HTTP only (local mode and first certificate). Both include `locations.conf`, the site's routes, which adds the security headers in `security-headers.conf` and `app-headers.conf`. |
 | `logging/index.ts` | Records real visitors' page visits (path, approximate city and country, time zone, device model, platform and browser; not the IP address) in Loki, viewable in Grafana at `/grafana/`. IP geolocation by [DB-IP](https://db-ip.com). |
-| `vendor/ffmpeg-core/` | The multi-threaded and single-threaded FFmpeg WebAssembly cores, which Vite bundles as content-hashed assets. Pages that aren't cross-origin isolated (no SharedArrayBuffer) fall back to the single-threaded core. They're built from ffmpeg.wasm's source (v0.13.0) with AV1 encoders (libaom and SVT-AV1) added. Its README explains why and how to rebuild them. |
+| `vendor/ffmpeg-core/` | The multi-threaded (`mt/`), single-threaded JSPI (`jspi/`), and single-threaded Asyncify (`st/`) FFmpeg WebAssembly cores, which Vite bundles as content-hashed assets. The converter selects `mt` → `jspi` → `st` (falling back when the page isn't cross-origin isolated or `SharedArrayBuffer` isn't available). Built from ffmpeg.wasm's source (v0.13.0) with AV1 encoders (libaom and SVT-AV1) added. Its README explains why and how to rebuild them. |
 | `vendor/ffmpeg-core/patches/` | The patches that add AV1 encoding to those cores, applied to ffmpeg.wasm when they're rebuilt. See its README. |
 
 To add an output format:
