@@ -29,12 +29,18 @@ interface Props {
 const VIDEO_ENCODER_OPTIONS = Object.entries(VIDEO_ENCODERS).map(([value, { label, group }]) => [value, label, group] as const);
 
 /** The "Video encoder" and "Container" dropdowns, in the "Pick a format" step. */
-export const VideoFormatPicker = ({ settings, set, originalContainer }: Props) => {
+export const VideoFormatPicker = ({
+  settings,
+  set,
+  originalContainer,
+  originalExtension,
+}: Props & { /** The selected video file's lowercase extension (without dot), e.g. 'm4v' or 'mp4'. */ originalExtension?: string }) => {
   const encoderName = videoEncoderOf(settings);
   const encoder = VIDEO_ENCODERS[encoderName];
   const containers = encoder.containers;
   const knownOriginal = originalContainer && originalContainer !== 'unknown' ? originalContainer : undefined;
   const canUseOriginal = Boolean(knownOriginal && containers.includes(knownOriginal));
+  const originalLabelExt = originalExtension || knownOriginal;
   const containerValue = usesOriginalContainer(settings, originalContainer)
     ? 'original'
     : videoContainerOf(settings, originalContainer);
@@ -57,7 +63,7 @@ export const VideoFormatPicker = ({ settings, set, originalContainer }: Props) =
           value={containerValue}
           onChange={value => set('videoContainer', value)}
           options={[
-            ...(canUseOriginal ? [['original', `Original (.${knownOriginal})`] as const] : []),
+            ...(canUseOriginal ? [['original', `Original (.${originalLabelExt})`] as const] : []),
             ...containers.map(name => [name, CONTAINERS[name].label] as const),
           ]}
         />

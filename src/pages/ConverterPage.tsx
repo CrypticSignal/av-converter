@@ -21,7 +21,7 @@ import {
 } from '../ffmpeg/createFFmpegArgs';
 import { extractManualTail, manualCommandArgs, videoThreadArgs } from '../ffmpeg/manualCommand';
 import { estimateOutputBytes, estimateUnconstrainedCrfBytes } from '../ffmpeg/estimateOutputSize';
-import { withoutExtension } from '../utils/filename';
+import { extensionOf, withoutExtension } from '../utils/filename';
 import type { StreamInfo } from '../ffmpeg/probeFile';
 import { isImageFile, isVideoFile } from '../utils/fileType';
 import { isHeifFile } from '../utils/heif';
@@ -643,7 +643,12 @@ const ConverterPage = (): React.JSX.Element => {
                   {isImageOutput ? (
                     <ImageFormatPicker settings={settings} set={updateSetting} />
                   ) : isVideoOutput ? (
-                    <VideoFormatPicker settings={settings} set={updateSetting} originalContainer={originalContainer} />
+                    <VideoFormatPicker
+                      settings={settings}
+                      set={updateSetting}
+                      originalContainer={originalContainer}
+                      originalExtension={isVideoInput && inputFile ? extensionOf(inputFile.name) : undefined}
+                    />
                   ) : (
                     <SelectField
                       id="codecs"
