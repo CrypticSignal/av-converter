@@ -22,7 +22,6 @@ import {
 import { extractManualTail, manualCommandArgs, videoThreadArgs } from '../ffmpeg/manualCommand';
 import { estimateOutputBytes, estimateUnconstrainedCrfBytes } from '../ffmpeg/estimateOutputSize';
 import { withoutExtension } from '../utils/filename';
-import { loadSettings, saveSettings } from '../utils/savedSettings';
 import type { StreamInfo } from '../ffmpeg/probeFile';
 import { isImageFile, isVideoFile } from '../utils/fileType';
 import { isHeifFile } from '../utils/heif';
@@ -37,8 +36,8 @@ import CommandPreview from '../components/converter/CommandPreview';
 import ConversionProgressModal from '../components/converter/ConversionProgressModal';
 import MediaInfoPanel from '../components/converter/MediaInfoPanel';
 import OutputPreview from '../components/converter/OutputPreview';
-import { FORMATS, type Codec, type FormatSettings, type SetSetting } from '../config/formats';
-import { originalContainerOf, videoEncoderOf } from '../config/videoEncoders';
+import { DEFAULT_SETTINGS, FORMATS, type Codec, type FormatSettings, type SetSetting } from '../config/formats';
+import { defaultSettingsForFile, originalContainerOf, videoEncoderOf } from '../config/videoEncoders';
 import { ImageEncoderSettings, ImageFormatPicker } from '../components/converter/ImageSettings';
 import { VideoEncoderSettings, VideoFormatPicker } from '../components/converter/VideoSettings';
 // General Components
@@ -97,10 +96,8 @@ const ConverterPage = (): React.JSX.Element => {
   // ---------------------------------------------------------------------------
 
   // The chosen audio format (e.g. 'MP3') and every format's settings (see FormatSettings).
-  // Both start from what the visitor used last time.
-  const [initialSavedSettings] = useState(loadSettings);
-  const [audioCodec, setAudioCodec] = useState<Codec>(initialSavedSettings.codec);
-  const [settings, setSettings] = useState<FormatSettings>(initialSavedSettings.settings);
+  const [audioCodec, setAudioCodec] = useState<Codec>('MP3');
+  const [settings, setSettings] = useState<FormatSettings>(DEFAULT_SETTINGS);
 
   // Selected input file, output filename stem, and per-file editing choices.
   const [inputFile, setInputFile] = useState<File | undefined>(undefined);
@@ -198,9 +195,6 @@ const ConverterPage = (): React.JSX.Element => {
     void removeAbandonedOutputs();
     void freeOutputSpace().then(setAvailableDiskSpaceBytes);
   }, []);
-
-  // Remember the format and settings for next time, whenever they change.
-  useEffect(() => saveSettings({ codec: audioCodec, settings }), [audioCodec, settings]);
 
   // ---------------------------------------------------------------------------
   // Derived values for the current file and settings.
@@ -432,17 +426,22 @@ const ConverterPage = (): React.JSX.Element => {
     resetPreview();
     useIdrFramesRef.current = false;
     isEditorVisibleRef.current = false;
+    setAudioCodec('MP3');
+    setSettings(defaultSettingsForFile(selectedFile));
     setSelectedAudioTrack(null);
     setIsEditorEnabled(false);
+    setIsFrameRateAndSizeEnabled(false);
     setTrim(null);
     setUseIdrFrames(false);
     setCrop(null);
     setRotate(0);
     setFrameTime(0);
     setInputFile(selectedFile);
-    if (!selectedFile) return;
+    if (!selectedFile) {
+      setOutputName('');
+      return;
+    }
     setAlert(null);
-    updateSetting('outputType', isImageFile(selectedFile) ? 'image' : isVideoFile(selectedFile) ? 'video' : 'audio');
     setOutputName(withoutExtension(selectedFile.name));
     probeMediaFile(selectedFile, {
       onReady: info => handleFileProbeSucceeded(selectedFile, info),
