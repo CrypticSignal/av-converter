@@ -12,6 +12,10 @@ describe('isVideoFile', () => {
 
   it('falls back to the extension without a MIME type', () => {
     expect(isVideoFile({ name: 'movie.MKV', type: '' })).toBe(true);
+    expect(isVideoFile({ name: 'clip.mxf', type: '' })).toBe(true);
+    expect(isVideoFile({ name: 'clip.nut', type: '' })).toBe(true);
+    expect(isVideoFile({ name: 'clip.dv', type: '' })).toBe(true);
+    expect(isVideoFile({ name: 'anim.apng', type: '' })).toBe(true);
     expect(isVideoFile({ name: 'track.flac', type: '' })).toBe(false);
     expect(isVideoFile({ name: 'photo.webp', type: '' })).toBe(false);
     expect(isVideoFile({ name: 'noextension', type: '' })).toBe(false);
