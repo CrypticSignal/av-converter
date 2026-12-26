@@ -41,7 +41,7 @@ Convert audio, video and image files right in your browser using FFmpeg and WebA
 
 Convert audio, video and image files in your browser. The conversion runs on your device with FFmpeg compiled to WebAssembly, so your file is not uploaded.
 
-Once a file is chosen, the page probes its container, duration, streams, video frame rate and bitrate control mode (CBR/ABR/VBR), shows a live FFmpeg command preview and estimated output size as you adjust settings, and lets you preview, re-download or chain the converted output straight back in as the next input.
+Once a file is chosen, settings reset to clean defaults for that file, and the page probes its container, duration, streams, video frame rate and bitrate control mode (CBR/ABR/VBR). It shows a live FFmpeg command preview and estimated output size as you adjust settings, tracks progress with a live FFmpeg log in a conversion modal, and lets you preview, re-download or chain the converted output straight back in as the next input.
 
 ### Audio
 
@@ -49,16 +49,16 @@ Convert a file, or the audio in a video, to AAC, AC3, ALAC, CAF, DTS, FLAC, MKA,
 
 - The output contains exactly one audio track: the first, unless you pick another once the file's information has loaded (the picker appears for files with several).
 - MKA, and outputs that keep the video, can instead hold all audio tracks. MKA does so by default.
-- Keeping the video copies it unchanged, into the input's own container (e.g. MP4 stays MP4) when that container can hold the chosen audio format, and into MKV otherwise. For MKV to MKV it also copies the subtitles and attachments.
+- Keeping the video copies it unchanged, into the input's own container and extension (e.g. MP4 stays MP4, M4V stays M4V, M2TS stays M2TS) when that container can hold the chosen audio format, and into MKV otherwise. For MKV to MKV it also copies the subtitles and attachments.
 - Formats that re-encode audio offer a **Downmix to stereo** option; formats that hold at most two channels (such as MP3) always downmix to stereo.
 
 ### Video
 
-Choose **Video** to stream-copy (**Copy video**, remuxing without re-encoding) or re-encode the video with any of the video encoders in FFmpeg's WebAssembly build (H.264, H.265, AV1, VP8, VP9, MPEG-4, Theora, ProRes, DNxHR, FFV1, GIF, animated WebP and PNG, and many older, uncompressed and image codecs).
+Choose **Video** to stream-copy (**Copy video**, remuxing without re-encoding) or re-encode the video with any of the video encoders in FFmpeg's WebAssembly build (H.264 by default, plus H.265, AV1, VP8, VP9, MPEG-4, Theora, ProRes, DNxHR, FFV1, GIF, animated WebP and PNG, and many older, uncompressed and image codecs).
 
-- **Containers and quality:** each encoder offers only the containers it can be written to, plus **Original** when the input's container is supported. Encoders have their own quality settings where applicable. CRF-based encoders (H.264, H.265, VP9, VP8, AV1) also support **Target size (MB)** mode (decimal MB or binary MiB), with six file-size constraining methods (Single-Pass Capped CRF, CRF-First + 2-Pass Fallback, 2-Pass ABR, Single-Pass ABR, Strict CBR and Hard Cutoff `-fs`) and editable VBV/rate-control parameters with auto-calculated defaults.
-- **Audio:** it can be re-encoded to any audio format the container can hold, with that format's settings (AAC by default where the container allows it), left as it is (the default when keeping the input's **Original** container, as well as for MKV and NUT, which hold almost any audio format), or removed. Audio formats that hold at most two channels, such as MP3, always downmix audio with more to stereo.
-- **Size and frame rate:** every re-encoding video encoder can change the frame rate (presets or custom) and width/height (presets, 50%/25%, or custom; with only the width or the height set, the other keeps the aspect ratio). Encoders that only allow certain frame sizes (such as DV, H.261 and H.263) resize the video to fit.
+- **Containers and quality:** each encoder offers only the containers it can be written to, plus **Original** when the input's container (including common aliases such as `.m4v`, `.f4v`, `.m2ts`, `.mts`, `.mpeg`, `.asf` and `.3g2`, keeping the original extension) is supported. **Original** is selected by default when supported; truly unknown video extensions (such as `.vob`) fall back to **MKV** (when the encoder supports MKV and holds audio), and unsupported known containers fall back to the encoder's default container. Encoders start in **Quality (CRF)** mode where applicable; CRF-based encoders (H.264, H.265, VP9, VP8, AV1) also support **Target size (MB)** mode (decimal MB or binary MiB), with six file-size constraining methods (Single-Pass Capped CRF, CRF-First + 2-Pass Fallback, 2-Pass ABR, Single-Pass ABR, Strict CBR and Hard Cutoff `-fs`) and editable VBV/rate-control parameters with auto-calculated defaults.
+- **Audio:** it can be re-encoded to any audio format the container can hold, with that format's settings (defaulting to **AAC** whenever Re-encode is selected and the container allows it), left as it is (the default when keeping the input's **Original** container, as well as for MKV and NUT, which hold almost any audio format), or removed. Audio formats that hold at most two channels, such as MP3, always downmix audio with more to stereo.
+- **Size and frame rate:** every re-encoding video encoder has an optional **Frame rate and size** toggle (off by default, preserving original frame rate and dimensions) to change the frame rate (presets or custom) and width/height (presets, 50%/25%, or custom; with only the width or the height set, the other keeps the aspect ratio). Encoders that only allow certain frame sizes (such as DV, H.261 and H.263) resize the video to fit.
 - **Trimming, cropping and rotating:** expand the optional editor step to trim audio or video, or crop and rotate re-encoded video. For video outputs, **Use IDR frames / keyframes** snaps trim handles to strict IDR keyframes for lossless cutting (and switches the video encoder to Copy video). When a browser can't play a video format natively, the editor can generate a playable MP4 preview in-browser.
 
 AV1 can be encoded with libaom or SVT-AV1, and AV1 input is decoded with dav1d (the FFmpeg cores in `vendor/ffmpeg-core` include all three; see its README). libaom is the first choice, because it was faster in our benchmarks in the browser (the numbers are in the [FFmpeg core README](vendor/ffmpeg-core/README.md)) and also works without multi-threading. SVT-AV1 and H.265 need a browser that allows multi-threading (the page must be cross-origin isolated).
@@ -190,9 +190,9 @@ GitHub Actions runs the frontend build, linter (which also type-checks the scrip
 | Path | What it does |
 | --- | --- |
 | `src/config/formats.tsx` | One entry per audio output format: its label, extension, FFmpeg arguments and settings panel, plus shared `FormatSettings`. |
-| `src/config/videoEncoders.tsx` | One entry per video encoder: its label, the containers it can be written to, its FFmpeg arguments and settings panel. |
-| `src/components/ui/` | Reusable domain-agnostic UI primitives (alert, button, choice group, select, slider, progress bar, text field, subsection, radio). |
-| `src/components/converter/` | Converter-specific controls: file picker, media info, media editor (trim/frame/crop/rotate), video/image/target-size settings, command preview, and output preview. |
+| `src/config/videoEncoders.tsx` | Video containers, extension aliases, per-file default settings, and one entry per video encoder (its label, supported containers, FFmpeg arguments and settings panel). |
+| `src/components/ui/` | Reusable domain-agnostic UI primitives (alert, button, choice group, select, slider, progress bar, text field, setting note, subsection, radio). |
+| `src/components/converter/` | Converter-specific controls: file picker, media info, media editor (trim/frame/crop/rotate), video/image/target-size settings, command preview, conversion progress modal, and output preview. |
 | `src/components/` | App-wide layout and status components (`RootLayout`, `Navbar`, `OperationStatus`). |
 | `src/hooks/` | Stateful converter hooks for the FFmpeg worker, file/IDR probing, fallback video previewing, default video audio handling, and conversion lifecycle. |
 | `src/ffmpeg/createFFmpegArgs.ts` | Builds the full FFmpeg command: which streams to include (`-map`), the format's arguments, visual filters, and shared options. |
@@ -203,7 +203,7 @@ GitHub Actions runs the frontend build, linter (which also type-checks the scrip
 | `src/ffmpeg/manualCommand.ts`, `parseArgs.ts` | Splits, checks and builds the arguments for a manual FFmpeg command. |
 | `src/ffmpeg/probeFile.ts`, `bitrateMode.ts` | Reads duration, streams, bitrate control mode (CBR/ABR/VBR), and strict IDR keyframes with ffprobe. |
 | `src/ffmpeg/videoPreview.ts`, `estimateOutputSize.ts`, `trimUtils.ts` | Fallback MP4 preview generation, live output size estimation, and IDR cut-point/trim math. |
-| `src/utils/` | General browser and file helpers (`filename`, `fileType`, `mimeType`, `heif`, `progress`, `savedSettings`, `unfinishedConversion`, `downloadFile`, `logVisit`). |
+| `src/utils/` | General browser and file helpers (`filename`, `fileType`, `mimeType`, `heif`, `progress`, `unfinishedConversion`, `downloadFile`, `logVisit`). |
 | `src/pages/ConverterPage.tsx` | The converter page. |
 | `scripts/test-keep-video.ts` | Tests "Keep the video" for every container and audio format that offers it, in Chromium (see Tests). |
 | `scripts/test-threads.ts` | Checks which video encoders need `-threads 4` on the multi-threaded FFmpeg core, in Chromium (see Tests). |
