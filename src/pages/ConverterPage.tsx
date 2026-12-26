@@ -34,6 +34,7 @@ import { useFFmpegWorker } from '../hooks/useFFmpegWorker';
 import { useMediaProbe } from '../hooks/useMediaProbe';
 import { useVideoAudioDefault } from '../hooks/useVideoAudioDefault';
 import CommandPreview from '../components/converter/CommandPreview';
+import ConversionProgressModal from '../components/converter/ConversionProgressModal';
 import MediaInfoPanel from '../components/converter/MediaInfoPanel';
 import OutputPreview from '../components/converter/OutputPreview';
 import { FORMATS, type Codec, type FormatSettings, type SetSetting } from '../config/formats';
@@ -123,6 +124,7 @@ const ConverterPage = (): React.JSX.Element => {
   const [manualCommandInput, setManualCommandInput] = useState('');
   const [isManualMode, setIsManualMode] = useState(false);
   const isManualModeRef = useRef(false);
+  const [isConversionModalOpen, setIsConversionModalOpen] = useState(false);
 
   // Shared FFmpeg worker and focused lifecycle hooks.
   const { ffmpegRef, getFFmpeg, terminateWorker } = useFFmpegWorker();
@@ -511,6 +513,7 @@ const ConverterPage = (): React.JSX.Element => {
 
     if (idrProbeState?.status === 'loading') cancelIdrProbe();
     const shouldAbortPreview = hasPendingPreview();
+    setIsConversionModalOpen(true);
     startConversion({
       file: inputFile,
       ffmpegArgs,
@@ -875,6 +878,17 @@ const ConverterPage = (): React.JSX.Element => {
           />
         )}
       </div>
+
+      <ConversionProgressModal
+        open={isConversionModalOpen}
+        onClose={() => setIsConversionModalOpen(false)}
+        busy={isConverting}
+        progress={progress}
+        logs={logs}
+        runningCommand={runningCommand}
+        alert={alert}
+        onCancel={cancelConversion}
+      />
     </div>
   );
 };
