@@ -1,24 +1,79 @@
 @import "tailwindcss";
 
 @theme {
-  --font-sans: system-ui, -apple-system, "Segoe UI", Roboto, sans-serif;
-  --font-mono: ui-monospace, SFMono-Regular, Menlo, Consolas, monospace;
-  /* The page background and the card surface, also used behind dropdown options. */
-  --color-ink: #070a13;
-  --color-surface: #0f1424;
+  --font-sans: "Inter", ui-sans-serif, system-ui, -apple-system, "Segoe UI", Roboto, sans-serif;
+  --font-mono: "JetBrains Mono", ui-monospace, SFMono-Regular, Menlo, Monaco, Consolas, monospace;
+
+  /* Carbon surfaces with ultra-subtle green-black depth (no blue/slate undertones). */
+  --color-ink: #080B09;
+  --color-surface: #101512;
+  --color-surface-elevated: #151C18;
+  --color-surface-recessed: #0B0F0D;
+  --color-terminal: #050706;
+  --color-disabled-bg: #131915;
+
+  /* Crisp 1px borders. */
+  --color-edge: #1E2922;
+  --color-edge-subtle: #18211B;
+  --color-edge-hover: #2D3F34;
+
+  /* Neutral UI typography (85-90% neutral carbon-white, no green tint on body copy). */
+  --color-fg: #F0F4F1;
+  --color-fg-secondary: #A3B1A8;
+  --color-fg-muted: #6E7D73;
+  --color-fg-disabled: #55635A;
+  --color-on-accent: #04110A;
+
+  /* Single phosphor-green accent family. */
+  --color-accent: #22C55E;
+  --color-accent-hover: #32D66E;
+  --color-accent-active: #1DB455;
+  --color-accent-bright: #4ADE80;
+  --color-accent-soft: #86EFAC;
+  --color-terminal-muted: #C4D4C9;
 }
 
-html { color-scheme: dark; }
+html {
+  color-scheme: dark;
+  accent-color: #22C55E;
+  scrollbar-color: #25332A #080B09;
+}
 
 body {
   margin: 0;
   min-height: 100vh;
-  background-color: #070a13;
-  color: #e6e9f2;
+  background-color: var(--color-ink);
+  color: var(--color-fg);
+  font-family: var(--font-sans);
   -webkit-font-smoothing: antialiased;
+  -moz-osx-font-smoothing: grayscale;
 }
 
-/* Soft colour glows behind everything. */
+::selection {
+  background-color: rgba(34, 197, 94, 0.28);
+  color: #F0F4F1;
+}
+
+::-webkit-scrollbar {
+  width: 10px;
+  height: 10px;
+}
+
+::-webkit-scrollbar-track {
+  background: #080B09;
+}
+
+::-webkit-scrollbar-thumb {
+  background-color: #222F27;
+  border-radius: 9999px;
+  border: 2px solid #080B09;
+}
+
+::-webkit-scrollbar-thumb:hover {
+  background-color: #2D3F34;
+}
+
+/* Ultra-subtle carbon-phosphor zenith wash — calm, restrained, zero blue or neon glare. */
 .app-backdrop {
   position: fixed;
   inset: 0;
@@ -26,49 +81,34 @@ body {
   overflow: hidden;
   pointer-events: none;
   background:
-    radial-gradient(60rem 40rem at 10% -10%, rgba(139, 92, 246, 0.22), transparent 60%),
-    radial-gradient(50rem 35rem at 110% 10%, rgba(34, 211, 238, 0.14), transparent 60%),
-    radial-gradient(40rem 30rem at 50% 120%, rgba(99, 102, 241, 0.16), transparent 60%);
+    radial-gradient(64rem 34rem at 50% -14%, rgba(34, 197, 94, 0.06), transparent 65%),
+    radial-gradient(40rem 24rem at 50% 108%, rgba(34, 197, 94, 0.025), transparent 70%);
 }
 
-/* A faint grid over the glows. */
-.app-backdrop::after {
-  content: "";
-  position: absolute;
-  inset: 0;
-  background-image:
-    linear-gradient(rgba(255, 255, 255, 0.035) 1px, transparent 1px),
-    linear-gradient(90deg, rgba(255, 255, 255, 0.035) 1px, transparent 1px);
-  background-size: 48px 48px;
-  mask-image: radial-gradient(ellipse at 50% 0%, black 30%, transparent 75%);
-}
-
-.gradient-text {
-  background-image: linear-gradient(120deg, #c4b5fd 0%, #818cf8 40%, #22d3ee 100%);
-  -webkit-background-clip: text;
-  background-clip: text;
-  color: transparent;
-}
-
+/* Crisp elevated carbon card surface with 1px border. */
 .glass-card {
-  background: linear-gradient(180deg, rgba(20, 26, 46, 0.78), rgba(13, 17, 32, 0.78));
-  border: 1px solid rgba(255, 255, 255, 0.08);
-  box-shadow: 0 30px 80px -30px rgba(0, 0, 0, 0.8), inset 0 1px 0 rgba(255, 255, 255, 0.05);
-  backdrop-filter: blur(16px);
-  -webkit-backdrop-filter: blur(16px);
+  background-color: var(--color-surface);
+  border: 1px solid var(--color-edge);
+  box-shadow:
+    inset 0 1px 0 rgba(240, 244, 241, 0.03),
+    0 20px 48px -28px rgba(0, 0, 0, 0.88);
 }
 
 @keyframes float-in {
-  from { opacity: 0; transform: translateY(12px); }
+  from { opacity: 0; transform: translateY(6px); }
   to { opacity: 1; transform: none; }
 }
-.float-in { animation: float-in 0.5s ease-out both; }
+.float-in {
+  animation: float-in 0.25s ease-out both;
+}
 
 @keyframes pulse-ring {
-  0% { box-shadow: 0 0 0 0 rgba(139, 92, 246, 0.45); }
-  100% { box-shadow: 0 0 0 18px rgba(139, 92, 246, 0); }
+  0% { box-shadow: 0 0 0 0 rgba(74, 222, 128, 0.38); }
+  100% { box-shadow: 0 0 0 14px rgba(74, 222, 128, 0); }
 }
-.pulse-ring { animation: pulse-ring 1.6s ease-out infinite; }
+.pulse-ring {
+  animation: pulse-ring 1.5s ease-out infinite;
+}
 
 @media (prefers-reduced-motion: reduce) {
   .float-in, .pulse-ring { animation: none; }
@@ -76,68 +116,92 @@ body {
 
 code {
   font-family: var(--font-mono);
-  font-size: 0.9em;
+  font-size: 0.88em;
   padding: 0.1em 0.35em;
-  border-radius: 6px;
-  background: rgba(255, 255, 255, 0.08);
+  border-radius: 5px;
+  border: 1px solid var(--color-edge);
+  background: var(--color-terminal);
+  color: var(--color-accent-soft);
 }
 
-/* Text inputs and selects. */
+/* Unified text inputs and selects: recessed carbon surface, crisp 1px border, phosphor focus ring. */
 @utility field {
   width: 100%;
-  border-radius: var(--radius-xl);
-  border: 1px solid rgb(255 255 255 / 0.12);
-  background-color: rgb(255 255 255 / 0.03);
-  padding: 0.5rem 0.875rem;
-  color: var(--color-slate-100);
-  transition: border-color 0.15s, box-shadow 0.15s;
-  &::placeholder { color: var(--color-slate-500); }
-  &:hover:not(:disabled) { border-color: rgb(167 139 250 / 0.6); }
-  &:focus { outline: none; border-color: var(--color-violet-400); box-shadow: 0 0 0 4px rgb(139 92 246 / 0.2); }
-  &:disabled { opacity: 0.5; cursor: not-allowed; }
+  height: 2.5rem;
+  border-radius: 0.5rem;
+  border: 1px solid var(--color-edge);
+  background-color: var(--color-surface-recessed);
+  padding: 0 0.75rem;
+  font-size: 0.875rem;
+  line-height: 1.25rem;
+  color: var(--color-fg);
+  transition: border-color 0.15s ease, background-color 0.15s ease, box-shadow 0.15s ease;
+  &::placeholder { color: var(--color-fg-muted); }
+  &:hover:not(:disabled) { border-color: var(--color-edge-hover); background-color: #0E1410; }
+  &:focus-visible, &:focus {
+    outline: none;
+    border-color: var(--color-accent-bright);
+    box-shadow: 0 0 0 3px rgba(74, 222, 128, 0.2);
+  }
+  &:disabled {
+    background-color: var(--color-disabled-bg);
+    color: var(--color-fg-disabled);
+    border-color: var(--color-edge-subtle);
+    cursor: not-allowed;
+  }
 }
 
-/* A native select with its own chevron, so it matches on every platform. */
+/* Native select with consistent neutral chevron across platforms. */
 @utility field-select {
   appearance: none;
   cursor: pointer;
   padding-right: 2.25rem;
-  background-image: url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 24 24' fill='none' stroke='%239aa3b8' stroke-width='2' stroke-linecap='round' stroke-linejoin='round'%3E%3Cpath d='m6 9 6 6 6-6'/%3E%3C/svg%3E");
+  background-image: url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 24 24' fill='none' stroke='%23A3B1A8' stroke-width='2' stroke-linecap='round' stroke-linejoin='round'%3E%3Cpath d='m6 9 6 6 6-6'/%3E%3C/svg%3E");
   background-repeat: no-repeat;
-  background-position: right 0.75rem center;
-  background-size: 1rem;
-  & option, & optgroup { background-color: var(--color-surface); color: var(--color-slate-100); }
+  background-position: right 0.65rem center;
+  background-size: 0.95rem;
+  & option, & optgroup { background-color: var(--color-surface); color: var(--color-fg); }
 }
 
-/* A checkbox drawn to match the theme. */
+/* Unified checkbox matching the phosphor-green accent with dark carbon checkmark. */
 @utility checkbox {
   appearance: none;
   flex-shrink: 0;
-  width: 1.125rem;
-  height: 1.125rem;
-  border-radius: 0.3rem;
-  border: 1.5px solid var(--color-slate-500);
-  background-color: rgb(255 255 255 / 0.03);
+  width: 1rem;
+  height: 1rem;
+  border-radius: 0.25rem;
+  border: 1.5px solid var(--color-edge-hover);
+  background-color: var(--color-surface-recessed);
   cursor: pointer;
-  transition: background-color 0.15s, border-color 0.15s;
-  &:hover:not(:disabled) { border-color: var(--color-violet-400); }
+  transition: background-color 0.15s ease, border-color 0.15s ease, box-shadow 0.15s ease;
+  &:hover:not(:disabled) { border-color: var(--color-accent-bright); }
   &:checked {
-    border-color: transparent;
-    background-color: var(--color-violet-500);
-    background-image: url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 24 24' fill='none' stroke='white' stroke-width='3.5' stroke-linecap='round' stroke-linejoin='round'%3E%3Cpath d='M5 12.5l4.5 4.5L19 7.5'/%3E%3C/svg%3E");
-    background-size: 0.8rem;
+    border-color: var(--color-accent);
+    background-color: var(--color-accent);
+    background-image: url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 24 24' fill='none' stroke='%2304110A' stroke-width='3.5' stroke-linecap='round' stroke-linejoin='round'%3E%3Cpath d='M5 12.5l4.5 4.5L19 7.5'/%3E%3C/svg%3E");
+    background-size: 0.72rem;
     background-position: center;
     background-repeat: no-repeat;
   }
-  &:focus-visible { outline: 2px solid var(--color-violet-400); outline-offset: 2px; }
-  &:disabled { opacity: 0.5; cursor: not-allowed; }
+  &:focus-visible { outline: 2px solid var(--color-accent-bright); outline-offset: 2px; }
+  &:disabled {
+    background-color: var(--color-disabled-bg);
+    border-color: var(--color-edge);
+    cursor: not-allowed;
+  }
+  &:disabled:checked {
+    background-color: #222F27;
+    border-color: var(--color-edge-hover);
+  }
 }
 
 @keyframes indeterminate {
   from { transform: translateX(-100%); }
   to { transform: translateX(250%); }
 }
-.progress-indeterminate { animation: indeterminate 1.4s ease-in-out infinite; }
+.progress-indeterminate {
+  animation: indeterminate 1.4s ease-in-out infinite;
+}
 
 @media (prefers-reduced-motion: reduce) {
   .progress-indeterminate { animation-duration: 3s; }

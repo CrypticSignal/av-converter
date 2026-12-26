@@ -9,8 +9,8 @@ interface ProgressBarProps {
 const ProgressBar = ({
   percent,
   label = 'Operation progress',
-  className = 'mt-3 h-2',
-  barClassName = 'shadow-[0_0_12px_rgba(139,92,246,0.6)]',
+  className = 'mt-2.5 h-1.5',
+  barClassName = '',
 }: ProgressBarProps) => (
   <div
     role="progressbar"
@@ -18,10 +18,10 @@ const ProgressBar = ({
     aria-valuemin={0}
     aria-valuemax={100}
     aria-valuenow={percent === undefined ? undefined : Math.round(percent)}
-    className={`overflow-hidden rounded-full bg-white/[0.08] ${className}`}
+    className={`overflow-hidden rounded-full bg-[#1C2620] ${className}`}
   >
     <div
-      className={`h-full rounded-full bg-linear-to-r from-violet-500 to-cyan-400 ${barClassName} ${
+      className={`h-full rounded-full bg-accent ${barClassName} ${
         percent === undefined ? 'progress-indeterminate w-2/5' : 'transition-[width] duration-300 ease-out'
       }`}
       style={percent === undefined ? undefined : { width: `${Math.min(100, Math.max(0, percent))}%` }}

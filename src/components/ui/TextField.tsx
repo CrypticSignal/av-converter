@@ -15,28 +15,44 @@ const TextField = ({ label, helperText, prefix, className = '', id, required, ..
   const inputId = id ?? generatedId;
   const helperId = `${inputId}-helper`;
   const input = (
-    <input id={inputId} required={required} aria-describedby={helperText ? helperId : undefined}
-      className={prefix ? 'min-w-0 flex-1 bg-transparent py-2 pr-3.5 text-slate-100 outline-none placeholder:text-slate-500' : 'field'}
-      {...inputProps} />
+    <input
+      id={inputId}
+      required={required}
+      aria-describedby={helperText ? helperId : undefined}
+      className={
+        prefix
+          ? 'min-w-0 w-full flex-none sm:flex-1 h-10 bg-transparent px-3 text-fg outline-none placeholder:text-fg-muted disabled:text-fg-disabled'
+          : 'field'
+      }
+      {...inputProps}
+    />
   );
   return (
-    <div className={`text-left ${className}`}>
-      <label htmlFor={inputId} className="mb-1.5 block text-xs font-medium text-slate-400">
-        {label}{required && <span className="text-violet-300" aria-hidden="true"> *</span>}
+    <div className={`text-left min-w-0 ${className}`}>
+      <label htmlFor={inputId} className="mb-1.5 block text-xs font-medium text-fg-secondary">
+        {label}{required && <span className="text-accent-bright" aria-hidden="true"> *</span>}
       </label>
       {prefix ? (
-        // The same look as .field, around the prefix and the input.
-        <div className="flex items-center rounded-xl border border-white/12 bg-white/[0.03] transition
-          hover:border-violet-400/60 focus-within:border-violet-400 focus-within:ring-4 focus-within:ring-violet-500/20
-          has-disabled:opacity-50">
-          <span title={prefix}
-            className="max-w-1/2 shrink-0 truncate py-2 pl-3.5 pr-2 font-mono text-sm text-violet-300 select-none">
+        // Terminal-style prefixed input that stacks prefix above input on narrow phones so typing has full width.
+        <div
+          className="flex flex-col sm:flex-row sm:items-center overflow-hidden rounded-lg border border-edge bg-terminal transition
+            hover:border-edge-hover focus-within:border-accent-bright focus-within:ring-3 focus-within:ring-accent-bright/20
+            has-disabled:bg-disabled-bg has-disabled:border-edge-subtle"
+        >
+          <span
+            title={prefix}
+            className="sm:max-w-[48%] shrink-0 truncate border-b sm:border-b-0 sm:border-r border-edge bg-surface-recessed px-3 py-2 sm:py-0 sm:h-10 sm:flex sm:items-center font-mono text-xs sm:text-sm text-accent-bright select-none"
+          >
             {prefix}
           </span>
           {input}
         </div>
       ) : input}
-      {helperText && <p id={helperId} className="mt-1.5 text-xs leading-relaxed text-slate-400">{helperText}</p>}
+      {helperText && (
+        <div id={helperId} className="mt-1.5 text-xs leading-relaxed text-fg-muted">
+          {helperText}
+        </div>
+      )}
     </div>
   );
 };

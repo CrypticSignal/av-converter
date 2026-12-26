@@ -42,17 +42,21 @@ const Slider = <Value extends number | readonly number[]>({
       thumbCollisionBehavior="none"
       onValueChange={(newValue, details) => onChange(newValue as Value, details.activeThumbIndex, details.reason)}
       // A disabled <fieldset> disables the handles' inputs; this also stops dragging then.
-      className={`touch-none select-none in-[fieldset:disabled]:pointer-events-none in-[fieldset:disabled]:opacity-50 ${className}`}
+      className={`touch-none select-none in-[fieldset:disabled]:pointer-events-none in-[fieldset:disabled]:grayscale in-[fieldset:disabled]:opacity-55 ${className}`}
     >
       {(label || valueText) && (
-        <div className="mb-1 flex justify-between gap-3 text-sm">
-          {label && <BaseSlider.Label className="text-slate-300">{label}</BaseSlider.Label>}
-          {valueText && <span className="font-semibold text-slate-100 tabular-nums">{valueText}</span>}
+        <div className="mb-1.5 flex items-center justify-between gap-3">
+          {label && <BaseSlider.Label className="text-xs font-medium text-fg-secondary">{label}</BaseSlider.Label>}
+          {valueText && (
+            <span className="rounded-md border border-edge bg-surface-recessed px-2 py-0.5 font-mono text-xs font-medium text-fg tabular-nums">
+              {valueText}
+            </span>
+          )}
         </div>
       )}
       <BaseSlider.Control className="flex h-6 w-full cursor-pointer items-center">
-        <BaseSlider.Track className="relative h-1.5 w-full rounded-full bg-white/10">
-          <BaseSlider.Indicator className="rounded-full bg-linear-to-r from-violet-500 to-cyan-400" />
+        <BaseSlider.Track className="relative h-1.5 w-full rounded-full bg-[#1C2620]">
+          <BaseSlider.Indicator className="rounded-full bg-accent" />
           {marks && max > min && marks.map((mark, index) => {
             const pct = Math.max(0, Math.min(100, ((mark - min) / (max - min)) * 100));
             return (
@@ -60,7 +64,7 @@ const Slider = <Value extends number | readonly number[]>({
                 key={index}
                 aria-hidden="true"
                 style={{ left: `${pct}%` }}
-                className="pointer-events-none absolute top-1/2 h-3 w-0.5 -translate-x-1/2 -translate-y-1/2 rounded-full bg-white/75 shadow-[0_0_2px_rgba(15,23,42,0.85)]"
+                className="pointer-events-none absolute top-1/2 h-3 w-0.5 -translate-x-1/2 -translate-y-1/2 rounded-full bg-fg/70 shadow-[0_0_2px_rgba(8,11,9,0.9)]"
               />
             );
           })}
@@ -70,20 +74,22 @@ const Slider = <Value extends number | readonly number[]>({
               index={index}
               getAriaLabel={getAriaLabel}
               getAriaValueText={(_formatted, raw) => formatValue(raw)}
-              className="group size-4.5 rounded-full bg-white shadow-[0_0_0_4px_rgba(139,92,246,0.35),0_2px_8px_rgba(0,0,0,0.5)]
+              className="group size-4 rounded-full bg-fg border-2 border-accent shadow-[0_1px_4px_rgba(0,0,0,0.7)]
                 outline-none transition-shadow
-                hover:shadow-[0_0_0_6px_rgba(139,92,246,0.4),0_2px_8px_rgba(0,0,0,0.5)]
-                has-focus-visible:shadow-[0_0_0_7px_rgba(139,92,246,0.55),0_2px_8px_rgba(0,0,0,0.5)]
-                data-dragging:shadow-[0_0_0_8px_rgba(139,92,246,0.45),0_2px_8px_rgba(0,0,0,0.5)]"
+                hover:border-accent-bright hover:shadow-[0_0_0_4px_rgba(74,222,128,0.22),0_1px_4px_rgba(0,0,0,0.7)]
+                has-focus-visible:border-accent-bright has-focus-visible:shadow-[0_0_0_5px_rgba(74,222,128,0.32),0_1px_4px_rgba(0,0,0,0.7)]
+                data-dragging:border-accent-bright data-dragging:shadow-[0_0_0_6px_rgba(74,222,128,0.28),0_1px_4px_rgba(0,0,0,0.7)]"
             >
               {/* The value, shown above the handle while it's hovered, focused or dragged. */}
-              <span aria-hidden="true"
-                className="pointer-events-none absolute bottom-full left-1/2 mb-2.5 -translate-x-1/2 translate-y-1 rounded-md
-                  bg-violet-600 px-2 py-0.5 text-xs font-semibold whitespace-nowrap text-white tabular-nums opacity-0
-                  shadow-lg shadow-violet-900/50 transition
+              <span
+                aria-hidden="true"
+                className="pointer-events-none absolute bottom-full left-1/2 mb-2 -translate-x-1/2 translate-y-1 rounded-md
+                  border border-edge-hover bg-surface-elevated px-2 py-0.5 font-mono text-[11px] font-medium whitespace-nowrap text-fg tabular-nums opacity-0
+                  shadow-lg transition
                   group-hover:translate-y-0 group-hover:opacity-100
                   group-has-focus-visible:translate-y-0 group-has-focus-visible:opacity-100
-                  group-data-dragging:translate-y-0 group-data-dragging:opacity-100">
+                  group-data-dragging:translate-y-0 group-data-dragging:opacity-100"
+              >
                 {formatValue(thumbValue)}
               </span>
             </BaseSlider.Thumb>

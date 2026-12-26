@@ -48,10 +48,10 @@ export type IdrProbeState =
   | { status: 'ready'; result: KeyframeProbeResult };
 
 const TIMESTAMP_INPUT_CLASS =
-  'w-24 rounded-lg border border-white/12 bg-white/[0.04] px-2 py-1 text-center font-mono text-xs text-slate-100 tabular-nums outline-none focus:border-violet-400';
+  'h-8 w-24 rounded-lg border border-edge bg-terminal px-2 text-center font-mono text-xs text-fg tabular-nums outline-none transition hover:border-edge-hover focus:border-accent-bright focus:ring-2 focus:ring-accent-bright/20';
 
 const IDR_STEP_BUTTON_CLASS =
-  'rounded-md border border-white/12 bg-white/[0.04] px-1.5 py-0.5 font-mono text-xs text-slate-200 transition hover:bg-white/10 disabled:cursor-not-allowed disabled:opacity-40';
+  'h-8 w-6 grid place-items-center rounded-md border border-edge bg-surface-elevated font-mono text-xs text-fg transition hover:bg-[#1B241E] hover:border-edge-hover disabled:cursor-not-allowed disabled:bg-disabled-bg disabled:text-fg-disabled disabled:border-edge-subtle cursor-pointer';
 
 interface TrimEndpointInputProps {
   side: 'start' | 'end';
@@ -81,7 +81,7 @@ const TrimEndpointInput = ({
 }: TrimEndpointInputProps) => {
   const title = side === 'start' ? 'Start' : 'End';
   return (
-    <div className="inline-flex items-center gap-1 text-xs text-slate-400">
+    <div className="inline-flex items-center gap-1 text-xs text-fg-secondary">
       <label className="inline-flex items-center gap-1.5">
         <span>{unit === 'frame' ? `${title} frame` : title}</span>
         <input
@@ -138,9 +138,9 @@ const IdrControls = ({ useIdrFrames, onUseIdrFramesChange, idrProbeState, areMar
   const unit = probeResult?.strictIdrChecked ? 'IDR frame' : 'keyframe';
   const loading = useIdrFrames && idrProbeState?.status === 'loading' ? idrProbeState : null;
   return (
-    <div className="mt-3 border-t border-white/[0.06] pt-3">
+    <div className="mt-3 border-t border-edge-subtle pt-3">
       <div className="flex flex-wrap items-center justify-between gap-2">
-        <label className="inline-flex cursor-pointer items-center gap-2.5 text-sm text-slate-300 hover:text-white">
+        <label className="inline-flex cursor-pointer items-center gap-2.5 text-sm text-fg-secondary hover:text-fg">
           <input
             type="checkbox"
             className="checkbox"
@@ -151,7 +151,7 @@ const IdrControls = ({ useIdrFrames, onUseIdrFramesChange, idrProbeState, areMar
         </label>
 
         {loading && (
-          <span className="text-xs text-slate-400 tabular-nums">
+          <span className="text-xs text-fg-secondary tabular-nums">
             {loading.waitingForPreview
               ? 'Waiting for video preview to finish…'
               : loading.progress?.phase === 'idr' && loading.progress.total
@@ -161,7 +161,7 @@ const IdrControls = ({ useIdrFrames, onUseIdrFramesChange, idrProbeState, areMar
         )}
 
         {probeResult && probeResult.keyframes.length > 0 && (
-          <span className="text-xs text-slate-400 tabular-nums">
+          <span className="text-xs text-fg-secondary tabular-nums">
             {probeResult.keyframes.length} {probeResult.keyframes.length === 1 ? unit : `${unit}s`}
             {probeResult.excludedNonIdrCount > 0 && (
               <> · {probeResult.excludedNonIdrCount} non-IDR skipped</>
@@ -199,7 +199,7 @@ const IdrControls = ({ useIdrFrames, onUseIdrFramesChange, idrProbeState, areMar
       )}
 
       {probeResult && probeResult.keyframes.length >= 2 && (
-        <p className="mt-2 text-xs leading-relaxed text-slate-400">
+        <p className="mt-2 text-xs leading-relaxed text-fg-muted">
           Start and end snap to exact {unit}s (or the end of the video) for frame-exact trimming without re-encoding.
           {areMarksThinned && (
             <> Showing a subset of markers on the slider — use ‹ and › to step one {unit} at a time.</>
@@ -509,20 +509,20 @@ const MediaEditor = ({
             <Button
               variant={showCropOverlay || hasCrop ? 'primary' : 'outline'}
               onClick={toggleCropMode}
-              className="py-1.5 px-3.5 text-xs"
+              className="h-8 px-3 text-xs"
             >
               {showCropOverlay ? 'Done cropping' : hasCrop ? 'Edit crop' : 'Crop'}
             </Button>
             <Button
               variant={showRotatePanel || rotate !== 0 ? 'primary' : 'outline'}
               onClick={toggleRotateMode}
-              className="py-1.5 px-3.5 text-xs"
+              className="h-8 px-3 text-xs"
             >
               {rotate !== 0 ? `Rotate (${rotate}°)` : 'Rotate'}
             </Button>
           </div>
           {(hasCrop || rotate !== 0) && (
-            <div className="flex items-center gap-2 text-xs text-slate-400">
+            <div className="flex items-center gap-2 text-xs text-fg-secondary">
               {hasCrop && <Button variant="text" onClick={resetCrop} className="text-xs px-2 py-0.5">Reset crop</Button>}
               {rotate !== 0 && <Button variant="text" onClick={() => updateRotationAngle(0)} className="text-xs px-2 py-0.5">Reset rotate</Button>}
             </div>
@@ -557,7 +557,7 @@ const MediaEditor = ({
             }}
           />
         ) : mediaKind === 'image' ? (
-          <div className="relative flex justify-center rounded-xl bg-black/50 overflow-hidden p-1">
+          <div className="relative flex justify-center rounded-xl bg-terminal overflow-hidden p-1">
             <div className="relative inline-block max-h-80 max-w-full">
               <img
                 ref={imageElementRef}
@@ -644,7 +644,7 @@ const MediaEditor = ({
               )}
             </div>
             {isFallbackReady && (
-              <p className="mt-2 text-xs text-slate-400">
+              <p className="mt-2 text-xs text-fg-muted">
                 {fallbackPreview.mode === 'remux'
                   ? 'Remuxed for browser preview — your original file will be used for conversion.'
                   : 'Transcoded for browser preview — your original file will be used for conversion.'}
@@ -663,17 +663,17 @@ const MediaEditor = ({
 
       {/* Crop aspect ratio bar */}
       {showCropOverlay && (
-        <div className="mt-3 flex flex-wrap items-center gap-1.5 rounded-xl bg-white/[0.03] ring-1 ring-white/10 p-2.5 text-xs">
-          <span className="text-slate-400 mr-1">Aspect</span>
+        <div className="mt-3 flex flex-wrap items-center gap-1.5 rounded-xl border border-edge bg-surface-recessed p-2.5 text-xs">
+          <span className="mr-1 text-fg-secondary">Aspect</span>
           {ASPECT_PRESETS.map(preset => (
             <button
               key={preset.id}
               type="button"
               onClick={() => applyAspectPreset(preset.id)}
-              className={`rounded-full px-2.5 py-1 font-medium transition-colors ${
+              className={`cursor-pointer rounded-md border px-2.5 py-1 font-medium transition-colors ${
                 cropAspectPresetId === preset.id
-                  ? 'bg-violet-500 text-white'
-                  : 'bg-white/5 text-slate-300 hover:bg-white/10 hover:text-white'
+                  ? 'border-accent-bright/40 bg-accent/12 text-fg'
+                  : 'border-edge bg-surface-elevated text-fg-secondary hover:border-edge-hover hover:text-fg'
               }`}
             >
               {preset.label}
@@ -684,17 +684,17 @@ const MediaEditor = ({
 
       {/* Rotate controls */}
       {showRotatePanel && (
-        <div className="mt-3 rounded-xl bg-white/[0.03] ring-1 ring-white/10 p-3 space-y-2">
+        <div className="mt-3 space-y-2 rounded-xl border border-edge bg-surface-recessed p-3">
           <div className="flex flex-wrap items-center justify-between gap-2">
-            <span className="text-xs font-medium text-slate-300">Rotation angle</span>
+            <span className="text-xs font-medium text-fg-secondary">Rotation angle</span>
             <div className="flex items-center gap-1.5">
-              <Button variant="outline" onClick={() => updateRotationAngle(rotate - 90)} className="px-2.5 py-1 text-xs">
+              <Button variant="outline" onClick={() => updateRotationAngle(rotate - 90)} className="h-7 px-2.5 text-xs">
                 −90°
               </Button>
-              <Button variant="outline" onClick={() => updateRotationAngle(rotate + 90)} className="px-2.5 py-1 text-xs">
+              <Button variant="outline" onClick={() => updateRotationAngle(rotate + 90)} className="h-7 px-2.5 text-xs">
                 +90°
               </Button>
-              <span className="w-12 text-right font-mono text-xs text-slate-200 tabular-nums">{rotate}°</span>
+              <span className="w-12 text-right font-mono text-xs text-fg tabular-nums">{rotate}°</span>
             </div>
           </div>
           <Slider
@@ -730,7 +730,7 @@ const MediaEditor = ({
                 }}
               />
             </div>
-            <div className="flex flex-wrap items-center justify-between gap-2 text-xs text-slate-400">
+            <div className="flex flex-wrap items-center justify-between gap-2 text-xs text-fg-secondary">
               <label className="inline-flex items-center gap-2">
                 <span>Capture frame at</span>
                 <input
@@ -752,7 +752,7 @@ const MediaEditor = ({
                   className={TIMESTAMP_INPUT_CLASS}
                 />
               </label>
-              <span>Scrub the video or drag the slider to pick the frame to save.</span>
+              <span className="text-fg-muted">Scrub the video or drag the slider to pick the frame to save.</span>
             </div>
           </div>
         ) : (
@@ -793,7 +793,7 @@ const MediaEditor = ({
           />
         </div>
 
-        <div className="mt-3 flex flex-wrap items-center justify-between gap-3 text-sm text-slate-300">
+        <div className="mt-3 flex flex-wrap items-center justify-between gap-3 text-sm text-fg-secondary">
           <div className="flex flex-wrap items-center gap-2">
             <TrimEndpointInput
               side="start"
@@ -820,8 +820,8 @@ const MediaEditor = ({
               onStepIdr={delta => stepIdrBoundary('end', delta)}
             />
 
-            <span className="text-xs text-slate-400">
-              Length <strong className="font-mono text-slate-200">{formatTime(trimEnd - trimStart)}</strong>
+            <span className="text-xs text-fg-secondary">
+              Length <strong className="font-mono text-fg tabular-nums">{formatTime(trimEnd - trimStart)}</strong>
             </span>
           </div>
 
@@ -833,7 +833,7 @@ const MediaEditor = ({
                 value={trimUnit}
                 onChange={setTrimUnit}
                 options={[['time', 'Time'], ['frame', 'Frames']]}
-                className="my-0 [&_label]:px-2.5 [&_label]:py-1 [&_label]:text-xs"
+                compact
               />
             )}
             {!isPreviewUnavailable && <>

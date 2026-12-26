@@ -45,7 +45,7 @@ export const PresetSelectWithCustom = ({
   step,
   placeholder,
 }: PresetSelectWithCustomProps) => (
-  <>
+  <div className="space-y-2 min-w-0">
     <SelectField id={id} label={label} value={value} onChange={onChange} options={options} />
     {value === 'custom' && (
       <TextField
@@ -58,10 +58,10 @@ export const PresetSelectWithCustom = ({
         placeholder={placeholder}
         value={customValue}
         onChange={e => onCustomChange(e.target.value)}
-        className="mx-auto my-3 max-w-80"
+        className="[&_input]:font-mono [&_input]:tabular-nums"
       />
     )}
-  </>
+  </div>
 );
 
 interface DimensionFieldsProps {

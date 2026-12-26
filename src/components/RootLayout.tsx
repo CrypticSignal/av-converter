@@ -19,7 +19,7 @@ const RootLayout: React.FC = () => {
     <>
       <div className="app-backdrop" aria-hidden="true" />
       <Navbar />
-      <main className="text-center px-4 pb-16">
+      <main className="px-3 sm:px-6 pb-12 sm:pb-16">
         <Outlet />
       </main>
     </>

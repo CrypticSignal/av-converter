@@ -30,9 +30,9 @@ const VideoPreviewFallback = ({
       <div
         role="status"
         aria-live="polite"
-        className="rounded-xl bg-white/[0.03] ring-1 ring-white/10 p-4 flex items-center gap-2.5 text-sm text-slate-300"
+        className="flex items-center gap-2.5 rounded-xl border border-edge bg-surface-recessed p-3.5 text-xs sm:text-sm text-fg-secondary"
       >
-        <span className="h-3.5 w-3.5 shrink-0 rounded-full border-2 border-violet-400 border-t-transparent animate-spin" aria-hidden="true" />
+        <span className="h-3.5 w-3.5 shrink-0 rounded-full border-2 border-accent-bright border-t-transparent animate-spin" aria-hidden="true" />
         <span>Preparing browser preview…</span>
       </div>
     );
@@ -43,25 +43,25 @@ const VideoPreviewFallback = ({
       <div
         role="status"
         aria-live="polite"
-        className="rounded-xl bg-white/[0.03] ring-1 ring-white/10 p-4 space-y-3"
+        className="space-y-2.5 rounded-xl border border-edge bg-surface-recessed p-3.5"
       >
         <div className="flex flex-wrap items-center justify-between gap-2">
-          <div className="flex items-center gap-2.5 text-sm text-slate-200">
-            <span className="h-3.5 w-3.5 shrink-0 rounded-full border-2 border-violet-400 border-t-transparent animate-spin" aria-hidden="true" />
+          <div className="flex items-center gap-2 text-xs sm:text-sm text-fg">
+            <span className="h-3.5 w-3.5 shrink-0 rounded-full border-2 border-accent-bright border-t-transparent animate-spin" aria-hidden="true" />
             <span>
               {fallbackPreview.mode === 'remux'
                 ? 'Remuxing video for browser preview…'
                 : 'Generating video preview for browser playback…'}
             </span>
           </div>
-          <div className="flex items-center gap-3">
+          <div className="flex items-center gap-2.5">
             {fallbackPreview.percent !== undefined && (
-              <span className="text-xs font-semibold gradient-text tabular-nums">
+              <span className="font-mono text-xs font-semibold text-accent-bright tabular-nums">
                 {Math.round(fallbackPreview.percent)}%
               </span>
             )}
             {onCancelPreview && (
-              <Button variant="outline" onClick={onCancelPreview} className="px-2.5 py-1 text-xs">
+              <Button variant="outline" onClick={onCancelPreview} className="h-7 px-2.5 text-xs">
                 Cancel
               </Button>
             )}
@@ -73,7 +73,7 @@ const VideoPreviewFallback = ({
           className="h-1.5"
           barClassName=""
         />
-        <p className="text-xs text-slate-400">
+        <p className="text-xs text-fg-muted">
           Your original file will still be used for conversion.
         </p>
       </div>
@@ -88,15 +88,15 @@ const VideoPreviewFallback = ({
       || fallbackPreview?.status === 'failed')
   ) {
     return (
-      <div className="rounded-xl bg-white/[0.03] ring-1 ring-white/10 p-4 flex flex-wrap items-center justify-between gap-3">
-        <p className="text-xs leading-relaxed text-slate-300 flex-1 min-w-48">
+      <div className="flex flex-wrap items-center justify-between gap-3 rounded-xl border border-edge bg-surface-recessed p-3.5">
+        <p className="min-w-48 flex-1 text-xs leading-relaxed text-fg-secondary">
           {fallbackPreview.status === 'failed'
             ? 'Couldn\'t generate a browser preview for this video, but you can still choose the part to convert.'
             : fallbackPreview.status === 'cancelled'
               ? 'Preview generation cancelled. You can still trim with the slider, or generate a preview anytime.'
               : 'This browser can\'t play this video directly. Generate a preview with audio to play and trim it — your original file will still be used for conversion.'}
         </p>
-        <Button variant="outline" onClick={onGeneratePreview} className="px-3 py-1.5 text-xs shrink-0">
+        <Button variant="outline" onClick={onGeneratePreview} className="h-8 shrink-0 px-3 text-xs">
           {fallbackPreview.status === 'failed' ? 'Try again' : 'Generate video preview'}
         </Button>
       </div>
@@ -104,7 +104,7 @@ const VideoPreviewFallback = ({
   }
 
   return (
-    <SettingNote>
+    <SettingNote variant="callout" tone="neutral">
       {mediaKind === 'image'
         ? 'This browser can\'t preview this image format, but FFmpeg can still convert it.'
         : 'This browser can\'t preview this file, but you can still choose the part to convert.'}

@@ -73,7 +73,7 @@ const AutoNumberField = ({
     <div className="text-left">
       <div className="mb-1.5 flex items-center justify-between gap-2">
         {isToggleable ? (
-          <label htmlFor={`${id}_enabled`} className="inline-flex cursor-pointer items-center gap-2 text-xs font-medium text-slate-400 hover:text-slate-200">
+          <label htmlFor={`${id}_enabled`} className="inline-flex cursor-pointer items-center gap-2 text-xs font-medium text-fg-secondary hover:text-fg">
             <input
               id={`${id}_enabled`}
               type="checkbox"
@@ -84,7 +84,7 @@ const AutoNumberField = ({
             {label}
           </label>
         ) : (
-          <label htmlFor={id} className="block text-xs font-medium text-slate-400">
+          <label htmlFor={id} className="block text-xs font-medium text-fg-secondary">
             {label}
           </label>
         )}
@@ -96,15 +96,15 @@ const AutoNumberField = ({
                 setDraft('');
                 onChange('');
               }}
-              className="text-[11px] font-medium text-violet-300 hover:text-violet-200 cursor-pointer"
+              className="text-[11px] font-medium text-accent-bright hover:text-accent-soft cursor-pointer"
             >
               Reset
             </button>
           ) : (
-            <span className="text-[10px] uppercase tracking-wide text-slate-500">Auto</span>
+            <span className="font-mono text-[10px] uppercase tracking-wide text-fg-muted">Auto</span>
           )
         ) : (
-          <span className="text-[10px] uppercase tracking-wide text-slate-500">Off</span>
+          <span className="font-mono text-[10px] uppercase tracking-wide text-fg-muted">Off</span>
         )}
       </div>
       {isEnabled ? (
@@ -117,7 +117,7 @@ const AutoNumberField = ({
           value={displayValue}
           aria-label={isToggleable ? label : undefined}
           aria-describedby={helperText ? `${id}-helper` : undefined}
-          className="field tabular-nums"
+          className="field font-mono tabular-nums"
           onFocus={() => {
             setIsFocused(true);
             setDraft(isCustom ? override : String(computedDefault));
@@ -133,12 +133,12 @@ const AutoNumberField = ({
           }}
         />
       ) : (
-        <div className="field text-slate-500 opacity-70 select-none">
+        <div className="field flex items-center bg-disabled-bg border-edge-subtle text-fg-disabled select-none">
           {disabledText ?? 'FFmpeg default'}
         </div>
       )}
       {helperText && (
-        <p id={`${id}-helper`} className="mt-1.5 text-xs leading-relaxed text-slate-400">
+        <p id={`${id}-helper`} className="mt-1.5 text-xs leading-relaxed text-fg-muted">
           {helperText}
         </p>
       )}
@@ -360,7 +360,7 @@ const TargetSizeSettings = ({
     : '';
 
   return (
-    <>
+    <div className="space-y-3">
       <SelectField
         id="video_size_method"
         label="File size constraining method"
@@ -370,15 +370,13 @@ const TargetSizeSettings = ({
         helperText={`${methodInfo.passes} — ${methodInfo.description}`}
       />
       {caps.twoPassUnavailableReason && (
-        <SettingNote>{caps.twoPassUnavailableReason}</SettingNote>
+        <SettingNote variant="callout" tone="info">{caps.twoPassUnavailableReason}</SettingNote>
       )}
       {activeMethod === 'capped-crf' && caps.cappedCrfMayOvershoot && (
-        <p className="mx-auto my-2 max-w-lg rounded-lg bg-amber-500/10 px-3 py-2 text-left text-xs text-amber-200 ring-1 ring-amber-400/25">
-          {caps.cappedCrfMayOvershoot}
-        </p>
+        <SettingNote variant="callout" tone="warning">{caps.cappedCrfMayOvershoot}</SettingNote>
       )}
 
-      <div className="mx-auto my-3 grid max-w-lg grid-cols-1 gap-3 sm:grid-cols-2">
+      <div className="grid grid-cols-1 gap-3 sm:grid-cols-2">
         <TextField
           id="video_target_mb"
           label={`Target file size (${settings.videoTargetUnit === 'binary' ? 'MiB' : 'MB'})`}
@@ -390,6 +388,7 @@ const TargetSizeSettings = ({
             set('videoTargetMb', e.target.value);
             clearBudgetOverrides();
           }}
+          className="[&_input]:font-mono [&_input]:tabular-nums"
         />
         <SelectField
           id="video_target_unit"
@@ -407,12 +406,14 @@ const TargetSizeSettings = ({
         />
       </div>
 
-      <TargetSizeEncoderQualityControls
-        encoderName={encoderName}
-        settings={settings}
-        set={set}
-        showCrf={methodInfo.usesCrf}
-      />
+      <div className="space-y-3">
+        <TargetSizeEncoderQualityControls
+          encoderName={encoderName}
+          settings={settings}
+          set={set}
+          showCrf={methodInfo.usesCrf}
+        />
+      </div>
 
       {!clipDuration || clipDuration <= 0 ? (
         <SettingNote>
@@ -420,23 +421,23 @@ const TargetSizeSettings = ({
         </SettingNote>
       ) : params ? (
         <Subsection title="Rate control & VBV parameters">
-          <div className="mt-2.5 mb-3 flex flex-wrap items-center justify-between gap-2 rounded-xl bg-black/30 px-3 py-2.5 text-left text-xs ring-1 ring-white/10">
-            <div className="space-y-0.5 tabular-nums">
+          <div className="flex flex-wrap items-center justify-between gap-2 rounded-lg border border-edge bg-terminal px-3 py-2.5 text-left text-xs">
+            <div className="space-y-1 font-mono tabular-nums">
               <div className="flex flex-wrap items-center gap-x-2 gap-y-0.5">
-                <span className="text-slate-400">{estimateLabel}</span>
+                <span className="font-sans text-fg-secondary">{estimateLabel}</span>
                 {estimatedOutputBytes !== null && estimatedOutputBytes !== undefined ? (
-                  <span className={exceedsCap ? 'font-semibold text-amber-300' : 'font-semibold text-cyan-300'}>
+                  <span className={exceedsCap ? 'font-semibold text-amber-300' : 'font-semibold text-accent-bright'}>
                     ~{formatPrimary(estimatedOutputBytes)}
                     {' '}
-                    <span className="font-normal text-slate-400">
+                    <span className="font-normal text-fg-muted">
                       ({formatSecondary(estimatedOutputBytes)})
                     </span>
                   </span>
                 ) : (
-                  <span className="text-slate-400">—</span>
+                  <span className="text-fg-muted">—</span>
                 )}
               </div>
-              <div className="text-[11px] text-slate-400">
+              <div className="text-[11px] text-fg-secondary">
                 {activeMethod === 'hard-cutoff' ? (
                   <>Cap: {params.fsBytes.toLocaleString()} bytes (-fs) · Audio: {params.audioKbps} kbps</>
                 ) : (
@@ -448,7 +449,7 @@ const TargetSizeSettings = ({
                 )}
               </div>
               {methodInfo.usesCrf && unconstrainedCrfBytes !== null && unconstrainedCrfBytes !== undefined && (
-                <div className="text-[11px] text-slate-500">
+                <div className="text-[11px] text-fg-muted">
                   Unconstrained CRF est.: ~{formatPrimary(unconstrainedCrfBytes)}
                   {activeMethod === 'capped-crf' && estimatedOutputBytes !== null && estimatedOutputBytes !== undefined && unconstrainedCrfBytes < estimatedOutputBytes
                     ? ' (may finish smaller on simple clips)'
@@ -462,7 +463,7 @@ const TargetSizeSettings = ({
               <button
                 type="button"
                 onClick={resetRateControlDefaults}
-                className="rounded-lg bg-white/5 px-2.5 py-1 text-[11px] font-medium text-violet-300 ring-1 ring-white/10 hover:bg-white/10 cursor-pointer"
+                className="rounded-lg border border-edge bg-surface-elevated px-2.5 py-1 text-[11px] font-medium text-accent-bright hover:border-edge-hover hover:text-accent-soft cursor-pointer"
               >
                 Reset defaults
               </button>
@@ -470,23 +471,23 @@ const TargetSizeSettings = ({
           </div>
 
           {params.audioExceedsBudget && activeMethod !== 'hard-cutoff' && (
-            <p className="mb-3 rounded-lg bg-amber-500/10 px-3 py-2 text-left text-xs text-amber-200 ring-1 ring-amber-400/25">
+            <SettingNote variant="callout" tone="warning">
               Audio alone ({params.audioKbps} kbps) exceeds the {params.targetMb} {params.unitLabel} target budget.
               Lower audio bitrate, remove audio, or increase target size.
-            </p>
+            </SettingNote>
           )}
           {exceedsCap && (
-            <p className="mb-3 rounded-lg bg-amber-500/10 px-3 py-2 text-left text-xs text-amber-200 ring-1 ring-amber-400/25">
+            <SettingNote variant="callout" tone="warning">
               Current parameter edits push the estimated output over the {params.targetMb} {params.unitLabel} cap.
-            </p>
+            </SettingNote>
           )}
           {hitsFsCutoff && (
-            <p className="mb-3 rounded-lg bg-amber-500/10 px-3 py-2 text-left text-xs text-amber-200 ring-1 ring-amber-400/25">
+            <SettingNote variant="callout" tone="warning">
               Estimated CRF output reaches the -fs cutoff, so the ending of the video may be truncated.
-            </p>
+            </SettingNote>
           )}
 
-          <div className="grid grid-cols-1 gap-3 pb-2 sm:grid-cols-2">
+          <div className="grid grid-cols-1 gap-3 sm:grid-cols-2">
             {activeMethod !== 'hard-cutoff' && (
               <AutoNumberField
                 id="target_headroom"
@@ -647,7 +648,7 @@ const TargetSizeSettings = ({
       ) : (
         <SettingNote>Enter a target file size greater than 0.</SettingNote>
       )}
-    </>
+    </div>
   );
 };
 

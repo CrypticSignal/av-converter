@@ -79,12 +79,12 @@ const sumStreamBitrates = (streams: readonly StreamInfo[]): number | undefined =
 
 /** A numbered step in the converter card. */
 const Step = ({ stepNumber, title, children }: { stepNumber: number; title: string; children: React.ReactNode }) => (
-  <section className="py-6 first:pt-0 border-b border-white/[0.06] last:border-b-0">
-    <h2 className="flex items-center gap-3 mb-4 text-left text-base font-semibold text-slate-100">
-      <span className="grid place-items-center h-7 w-7 shrink-0 rounded-full text-xs font-bold text-white bg-gradient-to-br from-violet-500 to-cyan-500 shadow-md shadow-violet-500/30">
+  <section className="py-4 sm:py-5 first:pt-0 border-b border-edge-subtle last:border-b-0">
+    <h2 className="mb-3 flex items-center gap-2.5 text-left text-sm font-semibold tracking-tight text-fg">
+      <span className="grid h-5.5 w-5.5 shrink-0 place-items-center rounded-md border border-edge bg-surface-elevated font-mono text-[11px] font-semibold text-fg-secondary tabular-nums">
         {stepNumber}
       </span>
-      {title}
+      <span>{title}</span>
     </h2>
     {children}
   </section>
@@ -255,13 +255,6 @@ const ConverterPage = (): React.JSX.Element => {
     : isVideoInput
       ? 'video'
       : 'audio';
-  const editorStepTitle = isImageInput
-    ? 'Crop & rotate (optional)'
-    : isFrameCaptureMode
-      ? 'Pick frame, crop & rotate'
-      : canTransformMedia
-        ? 'Trim, crop & rotate (optional)'
-        : 'Trim (optional)';
   const editorToggleLabel = isImageInput
     ? 'Crop or rotate this image'
     : canTransformMedia
@@ -269,7 +262,6 @@ const ConverterPage = (): React.JSX.Element => {
       : editorMediaKind === 'video'
         ? 'Trim this video'
         : 'Trim this audio';
-  const stepOffsetAfterEditor = hasEditorStep ? 1 : 0;
   const outputHasAudio = isAudioOutput || (isVideoOutput && videoHasAudio(settings, originalContainer));
   const outputTypeOptions: readonly (readonly ['audio' | 'video' | 'image', string])[] = isImageInput
     ? [['image', 'Image']]
@@ -535,34 +527,52 @@ const ConverterPage = (): React.JSX.Element => {
   );
 
   return (
-    <div className="max-w-2xl mx-auto">
-      <header className="pt-12 pb-10 sm:pt-16">
-        <h1 className="text-4xl sm:text-5xl font-extrabold tracking-tight">
-          <span className="gradient-text">Audio / Video</span> Converter
-        </h1>
-        <p className="mt-4 text-slate-400 max-w-lg mx-auto">
-          Convert audio, video and images right in your browser. Fast, private, and your file is not uploaded.
-        </p>
-        <div className="mt-5 flex items-center justify-center gap-2 text-xs">
-          <a href="https://ffmpeg.org/" target="_blank" rel="noreferrer"
-            className="flex items-center gap-1.5 px-3 py-1.5 rounded-full bg-white/5 ring-1 ring-white/10 text-slate-300 hover:bg-white/10 transition-colors">
-            <img src={ffmpegLogo} alt="" className="h-4 w-4" /> Powered by FFmpeg
+    <div className="mx-auto max-w-3xl">
+      <header className="flex flex-col gap-3 pt-5 pb-4 text-left sm:flex-row sm:items-end sm:justify-between sm:pt-7 sm:pb-5">
+        <div className="min-w-0">
+          <h1 className="text-xl sm:text-2xl font-semibold tracking-tight text-fg">
+            Audio / Video Converter
+          </h1>
+          <p className="mt-1 text-xs sm:text-sm text-fg-secondary">
+            Convert audio, video and images right in your browser. Fast, private, and your file is not uploaded.
+          </p>
+        </div>
+        <div className="flex shrink-0 items-center gap-1.5 text-[11px]">
+          <a
+            href="https://ffmpeg.org/"
+            target="_blank"
+            rel="noreferrer"
+            className="inline-flex items-center gap-1.5 rounded-lg border border-edge bg-surface px-2.5 py-1 text-fg-secondary transition-colors hover:border-edge-hover hover:text-fg"
+          >
+            <img src={ffmpegLogo} alt="" className="h-3.5 w-3.5" />
+            <span>FFmpeg</span>
           </a>
-          <a href="https://webassembly.org/" target="_blank" rel="noreferrer"
-            className="flex items-center gap-1.5 px-3 py-1.5 rounded-full bg-white/5 ring-1 ring-white/10 text-slate-300 hover:bg-white/10 transition-colors">
-            <img src={webAssemblyLogo} alt="" className="h-4 w-4" /> WebAssembly
+          <a
+            href="https://webassembly.org/"
+            target="_blank"
+            rel="noreferrer"
+            className="inline-flex items-center gap-1.5 rounded-lg border border-edge bg-surface px-2.5 py-1 text-fg-secondary transition-colors hover:border-edge-hover hover:text-fg"
+          >
+            <img src={webAssemblyLogo} alt="" className="h-3.5 w-3.5" />
+            <span>WebAssembly</span>
           </a>
         </div>
       </header>
 
-      <div className="glass-card float-in rounded-3xl p-5 sm:p-8">
+      <div className="glass-card float-in rounded-2xl p-4 sm:p-6">
         {/* A disabled <fieldset> disables every control inside it during conversion, keeping Cancel usable. */}
-        <fieldset disabled={isConverting} aria-label="Conversion settings" className="border-0 m-0 p-0 min-w-0">
+        <fieldset disabled={isConverting} aria-label="Conversion settings" className="m-0 min-w-0 border-0 p-0">
           <Step stepNumber={1} title="Choose a file">
-            <FileInput onFile={handleFileSelected} filename={inputFilename} disabled={isConverting} />
+            <FileInput
+              onFile={handleFileSelected}
+              filename={inputFilename}
+              mediaKind={editorMediaKind}
+              fileSize={inputFile?.size}
+              disabled={isConverting}
+            />
             {probeState && <MediaInfoPanel state={probeState} showNoAudioWarning={!isImageOutput && !isImageInput} />}
-            <div className="mt-4 text-left">
-              <label className="inline-flex cursor-pointer items-center gap-2.5 text-sm text-slate-300 hover:text-white">
+            <div className="mt-3 flex items-center justify-between gap-3 rounded-lg border border-edge bg-surface-recessed px-3 py-2 text-left">
+              <label className="inline-flex cursor-pointer items-center gap-2.5 text-xs sm:text-[13px] font-medium text-fg-secondary transition-colors hover:text-fg">
                 <input
                   type="checkbox"
                   className="checkbox"
@@ -579,6 +589,9 @@ const ConverterPage = (): React.JSX.Element => {
                 />
                 Write my own FFmpeg command
               </label>
+              <span className="hidden sm:inline font-mono text-[10px] uppercase tracking-wider text-fg-muted">
+                Custom CLI
+              </span>
             </div>
           </Step>
 
@@ -594,129 +607,201 @@ const ConverterPage = (): React.JSX.Element => {
                 prefix={`ffmpeg -i ${inputFilename || 'input.mp4'}`}
                 autoComplete="off"
                 spellCheck={false}
-                className="[&_input]:font-mono [&_input]:text-sm"
+                className="[&_input]:font-mono [&_input]:text-xs sm:[&_input]:text-sm"
               />
             </Step>
           ) : (
             <>
               <Step stepNumber={2} title="Pick a format">
-                {outputTypeOptions.length > 1 && (
-                  <ChoiceGroup ariaLabel="Output type" name="output_type" value={settings.outputType}
-                    onChange={value => {
-                      updateSetting('outputType', value);
-                      if (value !== 'image' && !isEditorEnabled && hasPendingPreview()) {
-                        void abortPreview(null);
-                      }
-                    }}
-                    options={outputTypeOptions} className="mt-0 mb-4" />
-                )}
+                <div className="space-y-3">
+                  {outputTypeOptions.length > 1 && (
+                    <ChoiceGroup
+                      ariaLabel="Output type"
+                      name="output_type"
+                      value={settings.outputType}
+                      onChange={value => {
+                        updateSetting('outputType', value);
+                        if (value !== 'image' && !isEditorEnabled && hasPendingPreview()) {
+                          void abortPreview(null);
+                        }
+                      }}
+                      options={outputTypeOptions}
+                    />
+                  )}
 
-                {isImageOutput ? <ImageFormatPicker settings={settings} set={updateSetting} /> : isVideoOutput ? (
-                  <VideoFormatPicker settings={settings} set={updateSetting} originalContainer={originalContainer} />
-                ) : (
-                  <SelectField id="codecs" label="Desired format" value={audioCodec}
-                    onChange={value => setAudioCodec(value as Codec)}
-                    options={Object.entries(FORMATS).map(([value, { label }]) => [value, label] as const)} />
-                )}
+                  {isImageOutput ? (
+                    <ImageFormatPicker settings={settings} set={updateSetting} />
+                  ) : isVideoOutput ? (
+                    <VideoFormatPicker settings={settings} set={updateSetting} originalContainer={originalContainer} />
+                  ) : (
+                    <SelectField
+                      id="codecs"
+                      label="Desired format"
+                      value={audioCodec}
+                      onChange={value => setAudioCodec(value as Codec)}
+                      options={Object.entries(FORMATS).map(([value, { label }]) => [value, label] as const)}
+                    />
+                  )}
 
-                {isAudioOutput && audioTrackPicker}
+                  {isAudioOutput && audioTrackPicker}
+                </div>
               </Step>
 
               {hasEditorStep && (
-                <Step stepNumber={3} title={editorStepTitle}>
-                  {!isFrameCaptureMode && (
-                    <div className={`text-left ${isEditorEnabled ? 'mb-4' : ''}`}>
-                      <label className="inline-flex cursor-pointer items-center gap-2.5 text-sm text-slate-300 hover:text-white">
-                        <input
-                          type="checkbox"
-                          className="checkbox"
-                          checked={isEditorEnabled}
-                          onChange={event => handleEditorToggle(event.target.checked)}
-                        />
-                        {editorToggleLabel}
+                <section aria-label={isFrameCaptureMode ? 'Pick frame, crop & rotate' : 'Trim and edit options'} className="border-b border-edge-subtle py-3.5 sm:py-4 text-left">
+                  <div className="overflow-hidden rounded-xl border border-edge bg-surface-recessed">
+                    {isFrameCaptureMode ? (
+                      <div className="flex items-center justify-between gap-2 border-b border-edge-subtle bg-surface-elevated/45 px-3.5 py-2.5">
+                        <span className="text-xs sm:text-[13px] font-semibold text-fg">
+                          Pick frame, crop &amp; rotate
+                        </span>
+                        <span className="font-mono text-[10px] uppercase tracking-wider text-accent-bright">
+                          Frame capture
+                        </span>
+                      </div>
+                    ) : (
+                      <label className="flex cursor-pointer items-center justify-between gap-3 px-3.5 py-2.5 select-none transition-colors hover:bg-surface-elevated/50">
+                        <div className="flex min-w-0 items-center gap-2.5">
+                          <svg
+                            viewBox="0 0 24 24"
+                            className={`h-4 w-4 shrink-0 transition-colors ${isEditorEnabled ? 'text-accent-bright' : 'text-fg-muted'}`}
+                            fill="none"
+                            stroke="currentColor"
+                            strokeWidth="1.9"
+                            strokeLinecap="round"
+                            strokeLinejoin="round"
+                            aria-hidden="true"
+                          >
+                            <circle cx="6" cy="6" r="3" />
+                            <circle cx="6" cy="18" r="3" />
+                            <path d="M20 4 8.12 15.88M14.47 14.48 20 20M8.12 8.12 12 12" />
+                          </svg>
+                          <div className="flex min-w-0 flex-wrap items-center gap-x-2 gap-y-0.5">
+                            <span className="text-xs sm:text-[13px] font-medium leading-snug text-fg">
+                              {editorToggleLabel}
+                            </span>
+                            <span className="shrink-0 rounded-md border border-edge bg-surface-elevated px-1.5 py-0.5 text-[10px] font-medium text-fg-muted">
+                              Optional
+                            </span>
+                          </div>
+                        </div>
+                        <span className="relative inline-flex shrink-0 items-center">
+                          <input
+                            type="checkbox"
+                            role="switch"
+                            checked={isEditorEnabled}
+                            onChange={event => handleEditorToggle(event.target.checked)}
+                            className="peer sr-only"
+                          />
+                          <span className="h-5 w-9 rounded-full border border-edge-hover bg-ink transition-colors peer-checked:border-accent-bright/50 peer-checked:bg-accent peer-focus-visible:outline-2 peer-focus-visible:outline-offset-2 peer-focus-visible:outline-accent-bright peer-disabled:bg-disabled-bg peer-disabled:border-edge" />
+                          <span className="pointer-events-none absolute left-0.5 h-4 w-4 rounded-full bg-fg shadow-sm transition-transform peer-checked:translate-x-4 peer-checked:bg-on-accent" />
+                        </span>
                       </label>
-                    </div>
-                  )}
-                  {isEditorVisible && (
-                    <MediaEditor
-                      file={inputFile}
-                      mediaKind={editorMediaKind}
-                      trim={trim}
-                      onChange={setTrim}
-                      allowIdrMode={canUseIdrMode}
-                      useIdrFrames={useIdrFrames}
-                      onUseIdrFramesChange={handleIdrFramesToggle}
-                      idrProbeState={idrProbeState}
-                      frameCaptureMode={isFrameCaptureMode}
-                      frameTime={frameTime}
-                      onFrameTimeChange={setFrameTime}
-                      duration={mediaInfo?.duration}
-                      width={videoStream?.width}
-                      height={videoStream?.height}
-                      fps={videoStream?.fps}
-                      probeFailed={probeState?.status === 'failed' || (probeState?.status === 'ready' && !probeState.info.duration)}
-                      allowTransform={canTransformMedia}
-                      crop={crop}
-                      onCropChange={setCrop}
-                      rotate={rotate}
-                      onRotateChange={setRotate}
-                      fallbackPreview={fallbackPreview}
-                      onNativePreviewError={() => handleNativePreviewError(inputFile, probeState, mediaInfo)}
-                      onFallbackPreviewError={() => handleFallbackPreviewError(inputFile, mediaInfo)}
-                      onGeneratePreview={() => { if (inputFile && !isConvertingRef.current) startFallbackPreview(inputFile, mediaInfo); }}
-                      onCancelPreview={() => { void abortPreview({ status: 'cancelled' }); }}
-                    />
-                  )}
-                </Step>
+                    )}
+
+                    {isEditorVisible && (
+                      <div className={`${!isFrameCaptureMode ? 'border-t border-edge-subtle' : ''} p-3.5`}>
+                        <MediaEditor
+                          file={inputFile}
+                          mediaKind={editorMediaKind}
+                          trim={trim}
+                          onChange={setTrim}
+                          allowIdrMode={canUseIdrMode}
+                          useIdrFrames={useIdrFrames}
+                          onUseIdrFramesChange={handleIdrFramesToggle}
+                          idrProbeState={idrProbeState}
+                          frameCaptureMode={isFrameCaptureMode}
+                          frameTime={frameTime}
+                          onFrameTimeChange={setFrameTime}
+                          duration={mediaInfo?.duration}
+                          width={videoStream?.width}
+                          height={videoStream?.height}
+                          fps={videoStream?.fps}
+                          probeFailed={probeState?.status === 'failed' || (probeState?.status === 'ready' && !probeState.info.duration)}
+                          allowTransform={canTransformMedia}
+                          crop={crop}
+                          onCropChange={setCrop}
+                          rotate={rotate}
+                          onRotateChange={setRotate}
+                          fallbackPreview={fallbackPreview}
+                          onNativePreviewError={() => handleNativePreviewError(inputFile, probeState, mediaInfo)}
+                          onFallbackPreviewError={() => handleFallbackPreviewError(inputFile, mediaInfo)}
+                          onGeneratePreview={() => { if (inputFile && !isConvertingRef.current) startFallbackPreview(inputFile, mediaInfo); }}
+                          onCancelPreview={() => { void abortPreview({ status: 'cancelled' }); }}
+                        />
+                      </div>
+                    )}
+                  </div>
+                </section>
               )}
 
-              <Step stepNumber={3 + stepOffsetAfterEditor} title="Encoder settings">
-                {isImageOutput
-                  ? <ImageEncoderSettings settings={settings} set={updateSetting} />
-                  : isVideoOutput
-                    ? <VideoEncoderSettings
-                        settings={settings}
-                        set={updateSetting}
-                        originalContainer={originalContainer}
-                        audioTrackPicker={audioTrackPicker}
-                        clipDuration={activeClipDuration}
-                        probedFps={videoStream?.fps}
-                        probedHeight={videoStream?.height}
-                        hasAudioStream={hasProbedAudioStream}
-                        audioBitrate={selectedAudioBitrate}
-                        outputAudioTracks={outputAudioTracks}
-                        estimatedOutputBytes={estimatedOutputBytes}
-                        unconstrainedCrfBytes={unconstrainedCrfBytes}
-                      />
-                    : <audioFormat.Panel settings={settings} set={updateSetting} />}
+              <Step stepNumber={3} title="Encoder settings">
+                <div className="space-y-3.5">
+                  {isImageOutput ? (
+                    <ImageEncoderSettings settings={settings} set={updateSetting} />
+                  ) : isVideoOutput ? (
+                    <VideoEncoderSettings
+                      settings={settings}
+                      set={updateSetting}
+                      originalContainer={originalContainer}
+                      audioTrackPicker={audioTrackPicker}
+                      clipDuration={activeClipDuration}
+                      probedFps={videoStream?.fps}
+                      probedHeight={videoStream?.height}
+                      hasAudioStream={hasProbedAudioStream}
+                      audioBitrate={selectedAudioBitrate}
+                      outputAudioTracks={outputAudioTracks}
+                      estimatedOutputBytes={estimatedOutputBytes}
+                      unconstrainedCrfBytes={unconstrainedCrfBytes}
+                    />
+                  ) : (
+                    <div className="space-y-3">
+                      <audioFormat.Panel settings={settings} set={updateSetting} />
+                    </div>
+                  )}
 
-                {isAudioOutput && audioFormat.keepVideo && hasVideoStream && (
-                  <div>
-                    <YesNoRadio name="keep_video" label="Output" value={settings.isKeepVideo}
+                  {isAudioOutput && audioFormat.keepVideo && hasVideoStream && (
+                    <YesNoRadio
+                      name="keep_video"
+                      label="Output"
+                      value={settings.isKeepVideo}
                       onChange={value => updateSetting('isKeepVideo', value)}
-                      yesLabel="Keep the video (if applicable)" noLabel="I want an audio file" />
-                  </div>
-                )}
+                      yesLabel="Keep the video (if applicable)"
+                      noLabel="I want an audio file"
+                    />
+                  )}
 
-                {isAudioOutput && !audioFormat.copiesAudio && <DownmixControl stereoOnly={Boolean(audioFormat.stereoOnly)}
-                  value={settings.downmixToStereo} onChange={value => updateSetting('downmixToStereo', value)} />}
+                  {isAudioOutput && !audioFormat.copiesAudio && (
+                    <div className="border-t border-edge-subtle pt-2.5">
+                      <DownmixControl
+                        stereoOnly={Boolean(audioFormat.stereoOnly)}
+                        value={settings.downmixToStereo}
+                        onChange={value => updateSetting('downmixToStereo', value)}
+                      />
+                    </div>
+                  )}
+                </div>
               </Step>
 
-              <Step stepNumber={4 + stepOffsetAfterEditor} title="Name the output">
+              <Step stepNumber={4} title="Name the output">
                 <TextField
                   id="output_name"
                   label="Output filename"
                   value={outputName}
                   onChange={e => setOutputName(e.target.value)}
+                  placeholder="output"
                   autoComplete="off"
                   spellCheck={false}
                   maxLength={200}
-                  className="mx-auto my-3 max-w-80"
                   helperText={(commandPreview || estimatedOutputBytes !== null) && (
-                    <span className="flex flex-wrap items-center justify-between gap-2 tabular-nums">
-                      {commandPreview && <span className="font-mono text-slate-300 truncate">{commandPreview.outputFilename}</span>}
+                    <span className="mt-2 flex flex-wrap items-center justify-between gap-2 rounded-lg border border-edge bg-surface-recessed px-3 py-1.5 font-mono text-xs tabular-nums">
+                      {commandPreview ? (
+                        <span className="truncate text-fg">{commandPreview.outputFilename}</span>
+                      ) : (
+                        <span />
+                      )}
                       {estimatedOutputBytes !== null && (
-                        <span className="text-slate-400">
+                        <span className="shrink-0 text-fg-secondary">
                           Est. ~{isVideoOutput && settings.videoQualityMode === 'size'
                             ? (settings.videoTargetUnit === 'decimal'
                                 ? formatDecimalBytes(estimatedOutputBytes)
@@ -733,7 +818,7 @@ const ConverterPage = (): React.JSX.Element => {
         </fieldset>
 
         {isLargeForDeviceMemory && !isConverting && (
-          <Alert severity="warning" className="my-4">
+          <Alert severity="warning" className="mt-4">
             This file is large for this device&apos;s memory (about {deviceMemoryGB} GB). Keeping the video
             makes the converted file about as large, and the browser may run out of memory while saving it.
             Closing other tabs can help.
@@ -745,25 +830,25 @@ const ConverterPage = (): React.JSX.Element => {
         )}
 
         {/* Hidden rather than removed during a conversion, so the page layout doesn't jump. */}
-        <div className={`mt-6 ${!isConverting ? 'block' : 'hidden'}`}>
-          <Button onClick={handleConvert} className="w-full py-3 text-[1.05rem]">
+        <div className={`mt-5 ${!isConverting ? 'block' : 'hidden'}`}>
+          <Button onClick={handleConvert} className="h-11 w-full text-sm font-semibold">
             Convert
           </Button>
         </div>
 
-        <div className={`mt-6 text-left ${isConverting ? 'block' : 'hidden'}`}>
+        <div className={`mt-5 text-left ${isConverting ? 'block' : 'hidden'}`}>
           {runningCommand && (
-            <div className="rounded-xl bg-black/50 ring-1 ring-white/10 p-3 font-mono text-xs text-slate-300 break-all">
-              <span className="text-slate-500">Running </span>
-              <span className="text-violet-300">$</span> {runningCommand}
+            <div className="rounded-xl border border-edge bg-terminal p-3 font-mono text-xs text-accent-soft break-all">
+              <span className="text-fg-muted">Running </span>
+              <span className="font-semibold text-accent-bright">$</span> {runningCommand}
             </div>
           )}
         </div>
 
         <OperationStatus progress={progress} busy={isConverting} logs={logs} />
         {isConverting && (
-          <div className="mt-4">
-            <Button variant="outline" onClick={cancelConversion}>
+          <div className="mt-3">
+            <Button variant="outline" onClick={cancelConversion} className="w-full sm:w-auto">
               Cancel
             </Button>
           </div>
