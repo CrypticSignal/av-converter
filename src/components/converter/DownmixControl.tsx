@@ -13,11 +13,17 @@ interface DownmixControlProps {
  * more than two channels are always downmixed, so they get a note instead of the choice.
  */
 const DownmixControl = ({ stereoOnly, value, onChange }: DownmixControlProps) => stereoOnly ? (
-  <SettingNote>This audio format holds at most two channels, so audio with more will be downmixed to stereo.</SettingNote>
+  <SettingNote variant="callout" tone="neutral">
+    This audio format holds at most two channels, so audio with more will be downmixed to stereo.
+  </SettingNote>
 ) : (
-  <div>
-    <YesNoRadio name="downmix" label="Downmix to stereo?" value={value} onChange={onChange} />
-  </div>
+  <YesNoRadio
+    name="downmix"
+    label="Downmix to stereo?"
+    value={value}
+    onChange={onChange}
+    inline
+  />
 );
 
 export default DownmixControl;

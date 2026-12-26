@@ -10,13 +10,14 @@ export interface LabeledSliderProps {
   step: number;
   /** Shown after the value, e.g. "kbps". */
   unit?: string;
+  className?: string;
 }
 
 /** A slider with a visible label and its current value. Values are strings, as in the settings. */
-const LabeledSlider = ({ id, label, value, onChange, min, max, step, unit }: LabeledSliderProps) => {
+const LabeledSlider = ({ id, label, value, onChange, min, max, step, unit, className = '' }: LabeledSliderProps) => {
   const format = (number: number) => unit ? `${number} ${unit}` : String(number);
   return (
-    <div id={id} className="mx-auto my-4 w-full max-w-80 text-left">
+    <div id={id} className={`w-full text-left ${className}`}>
       <Slider
         label={label}
         valueText={format(Number(value))}

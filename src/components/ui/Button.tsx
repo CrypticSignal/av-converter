@@ -2,24 +2,25 @@ import React from 'react';
 
 type Variant = 'primary' | 'outline' | 'text';
 
-const BASE = 'inline-flex items-center justify-center gap-2 rounded-full font-semibold transition '
-  + 'focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-violet-400 '
+const BASE =
+  'inline-flex items-center justify-center gap-2 rounded-lg font-medium transition cursor-pointer '
+  + 'focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-accent-bright '
   + 'disabled:cursor-not-allowed';
 
 /** The classes for each kind of button. Also used by FileInput, whose button is a <label>. */
 export const BUTTON_CLASSES: Record<Variant, string> = {
-  // The gradient call to action, e.g. Convert.
-  primary: `${BASE} px-6 py-2.5 text-white bg-linear-to-br from-violet-500 via-indigo-500 to-cyan-500 `
-    + 'shadow-[0_8px_24px_-8px_rgba(139,92,246,0.6)] '
-    + 'hover:brightness-110 hover:-translate-y-px hover:shadow-[0_12px_32px_-8px_rgba(139,92,246,0.75)] '
-    + 'active:translate-y-0 '
-    + 'disabled:bg-none disabled:bg-white/10 disabled:text-white/40 disabled:shadow-none disabled:translate-y-0 disabled:brightness-100',
-  // A quieter choice beside or after a primary one, e.g. Cancel.
-  outline: `${BASE} px-5 py-2 text-sm text-slate-300 ring-1 ring-white/20 hover:bg-white/5 hover:text-white `
-    + 'disabled:opacity-50 disabled:hover:bg-transparent',
-  // A small inline action, e.g. "Set start here".
-  text: `${BASE} px-3 py-1 text-sm text-violet-300 hover:bg-violet-500/10 hover:text-violet-200 `
-    + 'disabled:text-slate-500 disabled:hover:bg-transparent',
+  // Primary solid phosphor-green CTA with dark carbon text and restrained hover edge glow.
+  primary: `${BASE} h-10 px-5 text-sm font-semibold text-on-accent bg-accent border border-accent-bright/40 `
+    + 'hover:bg-accent-hover hover:shadow-[0_0_0_1px_rgba(74,222,128,0.45),0_2px_10px_-2px_rgba(34,197,94,0.28)] '
+    + 'active:bg-accent-active active:shadow-none '
+    + 'disabled:bg-disabled-bg disabled:text-fg-disabled disabled:border-edge disabled:shadow-none',
+  // Secondary bordered button, e.g. Cancel, Change file, Use as input.
+  outline: `${BASE} h-9 px-3.5 text-xs sm:text-sm text-fg bg-surface-elevated border border-edge `
+    + 'hover:bg-[#1B241E] hover:border-edge-hover hover:text-white '
+    + 'disabled:bg-disabled-bg disabled:text-fg-disabled disabled:border-edge-subtle disabled:hover:bg-disabled-bg disabled:hover:border-edge-subtle',
+  // Quiet inline action, e.g. "Copy", "Reset", "Set start here".
+  text: `${BASE} px-2.5 py-1 text-xs text-fg-secondary hover:bg-surface-elevated hover:text-fg `
+    + 'disabled:text-fg-disabled disabled:hover:bg-transparent',
 };
 
 export interface ButtonProps extends React.ButtonHTMLAttributes<HTMLButtonElement> {

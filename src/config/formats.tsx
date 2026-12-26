@@ -326,7 +326,7 @@ export const FORMATS: Record<Codec, Format> = {
           ]}
           helperText={<>
             For more details about the settings, see the{' '}
-            <a target="_blank" rel="noreferrer" className="underline"
+            <a target="_blank" rel="noreferrer" className="text-accent-bright underline underline-offset-2 hover:text-accent-soft"
               href="https://wiki.hydrogenaud.io/index.php?title=LAME#Recommended_settings_details">
               LAME recommended settings
             </a>.
@@ -370,7 +370,7 @@ export const FORMATS: Record<Codec, Format> = {
           onChange={v => set('vorbisQuality', v)} min={0} max={10} step={1} />
         <SettingNote>
           Quality range is from 0 (lowest) to 10 (highest). For more details, see the{' '}
-          <a target="_blank" rel="noreferrer" className="underline"
+          <a target="_blank" rel="noreferrer" className="text-accent-bright underline underline-offset-2 hover:text-accent-soft"
             href="https://wiki.hydrogenaud.io/index.php?title=Recommended_Ogg_Vorbis#Recommended_Encoder_Settings">
             recommended encoder settings
           </a>{' '}

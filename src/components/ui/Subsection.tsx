@@ -1,9 +1,9 @@
 import React from 'react';
 
 /** A titled group of related settings within a step, e.g. a video's audio or size settings. */
-const Subsection = ({ title, children }: { title: string; children: React.ReactNode }) => (
-  <section className="mt-5 rounded-2xl bg-white/[0.03] ring-1 ring-white/[0.06] px-4 pt-3 pb-2">
-    <h3 className="text-left text-xs font-semibold uppercase tracking-wider text-slate-400">{title}</h3>
+const Subsection = ({ title, children, className = '' }: { title: string; children: React.ReactNode; className?: string }) => (
+  <section className={`mt-4 rounded-xl border border-edge bg-surface-recessed p-3.5 sm:p-4 text-left space-y-3 ${className}`}>
+    <h3 className="text-[11px] font-semibold uppercase tracking-wider text-fg-secondary">{title}</h3>
     {children}
   </section>
 );

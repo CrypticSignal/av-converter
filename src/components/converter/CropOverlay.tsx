@@ -129,7 +129,7 @@ const CropOverlay = ({ crop, onChange, naturalWidth, naturalHeight, aspectRatio 
           <div className="absolute inset-y-0 left-2/3 w-px bg-white/25" />
           <div className="absolute inset-x-0 top-1/3 h-px bg-white/25" />
           <div className="absolute inset-x-0 top-2/3 h-px bg-white/25" />
-          <div className="absolute top-1.5 left-1.5 rounded bg-black/80 px-1.5 py-0.5 font-mono text-[11px] tabular-nums text-slate-100">
+          <div className="absolute top-1.5 left-1.5 rounded bg-black/80 px-1.5 py-0.5 font-mono text-[11px] tabular-nums text-fg">
             {pixelLabel}
           </div>
         </div>

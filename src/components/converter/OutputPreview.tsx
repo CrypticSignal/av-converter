@@ -15,9 +15,9 @@ interface OutputPreviewProps {
 const formatSizeDelta = (inputSize: number, outputSize: number): { label: string; className: string } | null => {
   if (inputSize <= 0) return null;
   const percent = Math.round(((outputSize - inputSize) / inputSize) * 100);
-  if (percent < 0) return { label: `${percent}%`, className: 'bg-emerald-500/15 text-emerald-300 ring-emerald-400/30' };
-  if (percent > 0) return { label: `+${percent}%`, className: 'bg-amber-500/15 text-amber-300 ring-amber-400/30' };
-  return { label: '0%', className: 'bg-white/10 text-slate-300 ring-white/20' };
+  if (percent < 0) return { label: `${percent}%`, className: 'bg-accent/12 text-accent-bright border-accent-bright/40' };
+  if (percent > 0) return { label: `+${percent}%`, className: 'bg-amber-500/12 text-amber-300 border-amber-400/25' };
+  return { label: '0%', className: 'bg-surface-elevated text-fg-secondary border-edge-hover' };
 };
 
 /**
@@ -35,17 +35,17 @@ const OutputPreview = ({ output, onUseAsInput, onClear }: OutputPreviewProps) =>
   return (
     <section
       aria-label="Converted file"
-      className="float-in mt-5 text-left rounded-2xl bg-white/[0.03] ring-1 ring-white/10 p-4 space-y-4"
+      className="float-in mt-4 space-y-3.5 rounded-xl border border-edge bg-surface-recessed p-3.5 sm:p-4 text-left"
     >
       <div className="flex flex-wrap items-baseline justify-between gap-2">
-        <h3 className="text-sm font-semibold text-slate-100 break-all">{output.filename}</h3>
-        <div className="flex flex-wrap items-center gap-2 text-xs text-slate-300 tabular-nums">
+        <h3 className="font-mono text-xs sm:text-sm font-semibold text-fg break-all">{output.filename}</h3>
+        <div className="flex flex-wrap items-center gap-2 font-mono text-xs text-fg-secondary tabular-nums">
           <span>
-            {formatBytes(output.inputSize)} <span className="text-slate-500">→</span>{' '}
-            <strong className="text-slate-100">{formatBytes(output.size)}</strong>
+            {formatBytes(output.inputSize)} <span className="text-fg-muted">→</span>{' '}
+            <strong className="text-fg">{formatBytes(output.size)}</strong>
           </span>
           {delta && (
-            <span className={`px-2 py-0.5 rounded-full font-medium ring-1 ${delta.className}`}>
+            <span className={`rounded-md border px-1.5 py-0.5 text-[11px] font-medium ${delta.className}`}>
               {delta.label}
             </span>
           )}
@@ -59,7 +59,7 @@ const OutputPreview = ({ output, onUseAsInput, onClear }: OutputPreviewProps) =>
           controls
           playsInline
           preload="metadata"
-          className="w-full max-h-80 rounded-xl bg-black"
+          className="w-full max-h-80 rounded-lg bg-black"
           onError={() => setFailedUrl(output.url)}
         />
       )}
@@ -80,13 +80,13 @@ const OutputPreview = ({ output, onUseAsInput, onClear }: OutputPreviewProps) =>
           key={output.url}
           src={output.url}
           alt={output.filename}
-          className="mx-auto block max-h-80 max-w-full rounded-xl bg-black/40 object-contain"
+          className="mx-auto block max-h-80 max-w-full rounded-lg bg-terminal object-contain"
           onError={() => setFailedUrl(output.url)}
         />
       )}
 
       {(previewFailed || kind === 'other') && (
-        <SettingNote>
+        <SettingNote variant="callout" tone="neutral">
           This browser can&apos;t preview this format, but you can still download it or use it as the next input.
         </SettingNote>
       )}
@@ -95,7 +95,7 @@ const OutputPreview = ({ output, onUseAsInput, onClear }: OutputPreviewProps) =>
         <a
           href={output.url}
           download={output.filename}
-          className={`${BUTTON_CLASSES.primary} py-2 px-5 text-sm`}
+          className={`${BUTTON_CLASSES.primary} h-9 px-4 text-xs sm:text-sm`}
         >
           Download
         </a>

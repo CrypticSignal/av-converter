@@ -138,14 +138,14 @@ export default function DownloadPage() {
   }
 
   return (
-    <div className="mx-auto max-w-xl py-12">
-      <header className="pb-8">
-        <h1 className="text-3xl sm:text-4xl font-extrabold tracking-tight">
-          <span className="gradient-text">Video</span> Downloader
+    <div className="mx-auto max-w-xl py-8 sm:py-10">
+      <header className="pb-6 text-left">
+        <h1 className="text-2xl sm:text-3xl font-semibold tracking-tight text-fg">
+          Video Downloader
         </h1>
-        <p className="mt-3 text-slate-400">Paste a link and pick what you want to keep.</p>
+        <p className="mt-1.5 text-xs sm:text-sm text-fg-secondary">Paste a link and pick what you want to keep.</p>
       </header>
-      <form className="glass-card float-in flex flex-col gap-4 rounded-3xl p-5 text-left sm:p-8" onSubmit={handleSubmit}>
+      <form className="glass-card float-in flex flex-col gap-4 rounded-2xl p-4 text-left sm:p-6" onSubmit={handleSubmit}>
         <TextField name="password" label="Password" type="password" required value={password}
           disabled={isDownloading} onChange={event => setPassword(event.target.value)}
           autoComplete="current-password" maxLength={1024} />
@@ -156,7 +156,7 @@ export default function DownloadPage() {
           disabled={isDownloading} onChange={setDownloadType}
           helperText={DOWNLOAD_TYPES.find(type => type.value === downloadType)?.description}
           options={DOWNLOAD_TYPES.map(type => [type.value, type.label] as const)} />}
-        <Button type="submit" className="mt-1 py-3" disabled={isDownloading || !videoUrl.trim() || !password}>
+        <Button type="submit" className="mt-1 h-11 w-full" disabled={isDownloading || !videoUrl.trim() || !password}>
           {isDownloading ? 'Preparing download…' : 'Download'}
         </Button>
         {isDownloading && <Button variant="outline" onClick={handleCancel}>Cancel</Button>}

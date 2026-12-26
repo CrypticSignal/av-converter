@@ -6,9 +6,10 @@ export interface SelectFieldProps {
   /** [value, label] pairs, or [value, label, group] to show the option under a group heading. */
   options: readonly (readonly [string, string] | readonly [string, string, string])[];
   helperText?: React.ReactNode;
-  /** Fill the container's width, rather than a narrower centred column. */
+  /** Kept for compatibility; selects now fill their container cleanly by default. */
   fullWidth?: boolean;
   disabled?: boolean;
+  className?: string;
 }
 
 type Option = SelectFieldProps['options'][number];
@@ -32,16 +33,37 @@ const renderOption = ([optionValue, optionLabel]: Option) =>
  * A labelled native <select>, which keeps the platform's own picker on phones and works
  * with the keyboard and screen readers out of the box.
  */
-const SelectField = ({ id, label, value, onChange, options, helperText, fullWidth, disabled }: SelectFieldProps) => (
-  <div className={`text-left ${fullWidth ? '' : 'mx-auto my-3 max-w-80'}`}>
-    <label htmlFor={id} className="mb-1.5 block text-xs font-medium text-slate-400">{label}</label>
-    <select id={id} value={value} disabled={disabled} onChange={event => onChange(event.target.value)}
-      aria-describedby={helperText ? `${id}-helper` : undefined} className="field field-select">
+const SelectField = ({
+  id,
+  label,
+  value,
+  onChange,
+  options,
+  helperText,
+  disabled,
+  className = '',
+}: SelectFieldProps) => (
+  <div className={`text-left min-w-0 ${className}`}>
+    <label htmlFor={id} className="mb-1.5 block text-xs font-medium text-fg-secondary">
+      {label}
+    </label>
+    <select
+      id={id}
+      value={value}
+      disabled={disabled}
+      onChange={event => onChange(event.target.value)}
+      aria-describedby={helperText ? `${id}-helper` : undefined}
+      className="field field-select"
+    >
       {groupOptions(options).map(({ group, options: grouped }, i) => group === undefined
         ? grouped.map(renderOption)
         : <optgroup key={`${group}-${i}`} label={group}>{grouped.map(renderOption)}</optgroup>)}
     </select>
-    {helperText && <p id={`${id}-helper`} className="mt-1.5 text-xs leading-relaxed text-slate-400">{helperText}</p>}
+    {helperText && (
+      <p id={`${id}-helper`} className="mt-1.5 text-xs leading-relaxed text-fg-muted">
+        {helperText}
+      </p>
+    )}
   </div>
 );
 

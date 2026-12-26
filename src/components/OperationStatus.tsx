@@ -1,52 +1,118 @@
-import { useEffect, useRef } from 'react';
+import { useEffect, useRef, useState } from 'react';
 import { formatDuration, type OperationProgress } from '../utils/progress';
 import ProgressBar from './ui/ProgressBar';
 
 /** A small label/value pair in the status bar. */
 const Stat = ({ label, value }: { label: string; value: string }) => (
-  <span className="text-xs"><span className="text-slate-500">{label}</span> <span className="text-slate-200 tabular-nums">{value}</span></span>
+  <span className="inline-flex items-baseline gap-1.5 text-[11px]">
+    <span className="text-fg-muted">{label}</span>
+    <span className="font-mono text-fg tabular-nums">{value}</span>
+  </span>
 );
 
 export default function OperationStatus({ progress, busy, logs }: {
   progress: OperationProgress; busy: boolean; logs: string;
 }) {
   const logsRef = useRef<HTMLPreElement>(null);
+  // null = automatic (collapsed while idle, auto-expands when busy and logs stream in).
+  const [userLogsOpen, setUserLogsOpen] = useState<boolean | null>(null);
+
+  const hasLogs = logs.trim().length > 0;
+  const isLogsOpen = userLogsOpen !== null ? userLogsOpen : (busy && hasLogs);
 
   useEffect(() => {
     const el = logsRef.current;
-    if (el) el.scrollTop = el.scrollHeight;
-  }, [logs]);
+    if (el && isLogsOpen) el.scrollTop = el.scrollHeight;
+  }, [logs, isLogsOpen]);
 
-  return <section aria-label="Operation status" className="mt-6 text-left rounded-xl bg-white/[0.03] ring-1 ring-white/10 p-4">
-    <div className="flex items-baseline justify-between gap-3">
-      <div role="status" aria-live="polite" aria-atomic="true" className="text-sm font-medium text-slate-200 flex items-center gap-2 min-w-0">
-        <span className={`h-2 w-2 shrink-0 rounded-full ${busy ? 'bg-cyan-400 animate-pulse' : 'bg-slate-500'}`} aria-hidden="true" />
-        <span className="min-w-0 break-words">
-          {progress.stage}
-          {progress.detail && <span className="text-slate-400"> — {progress.detail}</span>}
-        </span>
+  const statusDotClass = busy
+    ? 'bg-accent-bright animate-pulse'
+    : progress.stage.toLowerCase().includes('fail')
+      ? 'bg-red-400'
+      : progress.stage.toLowerCase().includes('done') || progress.stage.toLowerCase().includes('ready to download')
+        ? 'bg-accent-bright'
+        : 'bg-fg-muted';
+
+  return (
+    <section
+      aria-label="Operation status"
+      className="mt-4 rounded-xl border border-edge bg-surface-recessed px-3.5 py-2.5 text-left"
+    >
+      <div className="flex items-center justify-between gap-3">
+        <div
+          role="status"
+          aria-live="polite"
+          aria-atomic="true"
+          className="flex min-w-0 items-center gap-2 text-xs sm:text-[13px] font-medium text-fg"
+        >
+          <span className={`h-2 w-2 shrink-0 rounded-full ${statusDotClass}`} aria-hidden="true" />
+          <span className="min-w-0 break-words">
+            {progress.stage}
+            {progress.detail && <span className="font-normal text-fg-secondary"> — {progress.detail}</span>}
+          </span>
+        </div>
+
+        <div className="flex shrink-0 items-center gap-3">
+          {progress.percent !== undefined && (
+            <span className="font-mono text-sm font-semibold text-accent-bright tabular-nums">
+              {progress.percent.toFixed(1)}%
+            </span>
+          )}
+          <button
+            type="button"
+            aria-expanded={isLogsOpen}
+            onClick={() => setUserLogsOpen(!isLogsOpen)}
+            className="inline-flex cursor-pointer items-center gap-1 rounded-md px-2 py-1 text-xs font-medium text-fg-secondary transition-colors hover:bg-surface-elevated hover:text-fg focus-visible:outline-2 focus-visible:outline-offset-1 focus-visible:outline-accent-bright"
+          >
+            <svg
+              viewBox="0 0 24 24"
+              className={`h-3.5 w-3.5 transition-transform duration-150 ${isLogsOpen ? 'rotate-180' : ''}`}
+              fill="none"
+              stroke="currentColor"
+              strokeWidth="2"
+              strokeLinecap="round"
+              strokeLinejoin="round"
+              aria-hidden="true"
+            >
+              <path d="m6 9 6 6 6-6" />
+            </svg>
+            <span>{isLogsOpen ? 'Hide logs' : 'Show logs'}</span>
+          </button>
+        </div>
       </div>
-      {progress.percent !== undefined && (
-        <span className="text-lg font-semibold gradient-text tabular-nums">{progress.percent.toFixed(1)}%</span>
+
+      {busy && <ProgressBar percent={progress.percent} />}
+
+      {(progress.elapsed !== undefined || progress.speed !== undefined || progress.eta !== undefined) && (
+        <div className="mt-2 flex flex-wrap gap-x-4 gap-y-1">
+          {progress.elapsed !== undefined && <Stat label="Elapsed" value={formatDuration(Math.floor(progress.elapsed))} />}
+          {progress.speed !== undefined && <Stat label="Speed" value={String(progress.speed)} />}
+          {progress.eta !== undefined && <Stat label="ETA" value={formatDuration(Math.ceil(progress.eta))} />}
+        </div>
       )}
-    </div>
-    {busy && <ProgressBar percent={progress.percent} />}
-    {(progress.elapsed !== undefined || progress.speed !== undefined || progress.eta !== undefined) && (
-      <div className="mt-2 flex flex-wrap gap-x-4 gap-y-1">
-        {progress.elapsed !== undefined && <Stat label="Elapsed" value={formatDuration(Math.floor(progress.elapsed))} />}
-        {progress.speed !== undefined && <Stat label="Speed" value={String(progress.speed)} />}
-        {progress.eta !== undefined && <Stat label="ETA" value={formatDuration(Math.ceil(progress.eta))} />}
+
+      {/* Smooth collapse/expand container; avoids rendering an empty log box when collapsed or idle. */}
+      <div
+        className={`grid transition-[grid-template-rows,opacity] duration-200 ease-out ${
+          isLogsOpen ? 'grid-rows-[1fr] opacity-100' : 'grid-rows-[0fr] opacity-0'
+        }`}
+      >
+        <div className="overflow-hidden">
+          {isLogsOpen && (
+            <pre
+              ref={logsRef}
+              tabIndex={0}
+              aria-label="Operation logs"
+              className={`mt-2.5 rounded-lg border border-edge bg-terminal p-2.5 font-mono text-[11px] leading-relaxed tabular-nums ${
+                hasLogs ? 'text-accent-bright' : 'text-fg-muted'
+              }`}
+              style={{ maxHeight: 320, overflow: 'auto', whiteSpace: 'pre-wrap', overflowWrap: 'anywhere' }}
+            >
+              {logs || 'No output yet.'}
+            </pre>
+          )}
+        </div>
       </div>
-    )}
-    <details open className="mt-3 group" onToggle={(e) => {
-      if (e.currentTarget.open && logsRef.current) {
-        logsRef.current.scrollTop = logsRef.current.scrollHeight;
-      }
-    }}>
-      <summary className="cursor-pointer select-none text-xs text-slate-400 hover:text-slate-200">Show logs</summary>
-      <pre ref={logsRef} tabIndex={0} aria-label="Operation logs"
-        className="mt-2 p-3 rounded-lg bg-black/50 ring-1 ring-white/10 text-[11px] leading-relaxed text-emerald-300/90 font-mono"
-        style={{ maxHeight: 320, overflow: 'auto', whiteSpace: 'pre-wrap', overflowWrap: 'anywhere' }}>{logs || 'No output yet.'}</pre>
-    </details>
-  </section>;
+    </section>
+  );
 }
