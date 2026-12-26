@@ -4,7 +4,7 @@
  * when Video is picked.
  */
 import React from 'react';
-import type { FormatSettings, SetSetting } from '../../config/formats';
+import { DEFAULT_SETTINGS, type FormatSettings, type SetSetting } from '../../config/formats';
 import { videoHasAudio } from '../../ffmpeg/createFFmpegArgs';
 import {
   CONTAINERS, VIDEO_AUDIO_FORMATS, VIDEO_ENCODERS, type OriginalContainer, containerHoldsAudio,
@@ -201,7 +201,10 @@ export const VideoEncoderSettings = ({
             name="video_audio"
             // Containers that can't keep the audio as it is always re-encode it.
             value={settings.videoAudio === 'copy' && container.noAudioCopy ? 'encode' : settings.videoAudio}
-            onChange={value => set('videoAudio', value)}
+            onChange={value => {
+              set('videoAudio', value);
+              if (value === 'encode') set('videoAudioFormat', DEFAULT_SETTINGS.videoAudioFormat);
+            }}
             options={[
               // A container with only one audio format names it here; others offer a choice below.
               ['encode', container.fixedAudio ? `Re-encode (${container.fixedAudio.label})` : 'Re-encode'],
@@ -209,7 +212,7 @@ export const VideoEncoderSettings = ({
               ['none', 'Remove the audio'],
             ]}
           />
-          {settings.videoAudio === 'copy' && !container.noAudioCopy && (
+          {settings.videoAudio === 'copy' && !container.noAudioCopy && !usesOriginalContainer(settings, originalContainer) && (
             <SettingNote variant="callout" tone="warning">
               This fails if the container can&apos;t hold the audio&apos;s format; re-encoding always works.
             </SettingNote>
