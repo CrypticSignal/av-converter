@@ -108,6 +108,9 @@ const ConverterPage = (): React.JSX.Element => {
   // Whether the optional preview/trim/crop/rotate section is enabled for this file (opt-in so
   // media previews and fallback transcoding only run when the user wants to trim/crop/rotate).
   const [isEditorEnabled, setIsEditorEnabled] = useState(false);
+  // Whether the optional "Frame rate and size" video section is enabled (off by default so
+  // original frame rate and dimensions are preserved unless the user opts in).
+  const [isFrameRateAndSizeEnabled, setIsFrameRateAndSizeEnabled] = useState(false);
   const isEditorVisibleRef = useRef(false);
   const [trim, setTrim] = useState<Trim | null>(null);
   const [useIdrFrames, setUseIdrFrames] = useState(false);
@@ -217,7 +220,13 @@ const ConverterPage = (): React.JSX.Element => {
   const isVideoInput = !isImageInput && Boolean(inputFile && (videoStream !== undefined || (hasVideoStream && isVideoFile(inputFile))));
   const originalContainer = isVideoInput ? originalContainerOf(inputFile?.name) : undefined;
   const keepsVideo = Boolean(audioFormat.keepVideo && settings.isKeepVideo && hasVideoStream);
-  const effectiveSettings = hasVideoStream || !settings.isKeepVideo ? settings : { ...settings, isKeepVideo: false };
+  const effectiveSettings: FormatSettings = {
+    ...settings,
+    ...(!hasVideoStream && settings.isKeepVideo ? { isKeepVideo: false } : {}),
+    ...(isVideoOutput && !isFrameRateAndSizeEnabled
+      ? { videoFps: 'original', videoWidth: 'original', videoHeight: 'original' }
+      : {}),
+  };
   const canKeepAllAudioTracks = allowsAllAudioTracks(
     audioCodec,
     effectiveSettings,
@@ -741,7 +750,7 @@ const ConverterPage = (): React.JSX.Element => {
                     <ImageEncoderSettings settings={settings} set={updateSetting} />
                   ) : isVideoOutput ? (
                     <VideoEncoderSettings
-                      settings={settings}
+                      settings={effectiveSettings}
                       set={updateSetting}
                       originalContainer={originalContainer}
                       audioTrackPicker={audioTrackPicker}
@@ -753,6 +762,8 @@ const ConverterPage = (): React.JSX.Element => {
                       outputAudioTracks={outputAudioTracks}
                       estimatedOutputBytes={estimatedOutputBytes}
                       unconstrainedCrfBytes={unconstrainedCrfBytes}
+                      isFrameRateAndSizeEnabled={isFrameRateAndSizeEnabled}
+                      onToggleFrameRateAndSize={setIsFrameRateAndSizeEnabled}
                     />
                   ) : (
                     <div className="space-y-3">

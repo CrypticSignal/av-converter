@@ -13,7 +13,12 @@ export const loadSettings = (): SavedSettings => {
     const saved = JSON.parse(localStorage.getItem(STORAGE_KEY) ?? '{}');
     return {
       codec: Object.hasOwn(FORMATS, saved.codec) ? saved.codec : 'MP3',
-      settings: { ...DEFAULT_SETTINGS, ...saved.settings },
+      settings: {
+        ...DEFAULT_SETTINGS,
+        ...saved.settings,
+        // Always start in Quality (CRF) mode rather than restoring Target size (MB) from a prior session.
+        videoQualityMode: DEFAULT_SETTINGS.videoQualityMode,
+      },
     };
   } catch {
     // Storage can be unavailable (private windows, blocked site data) or hold bad JSON.

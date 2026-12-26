@@ -86,6 +86,8 @@ export const VideoEncoderSettings = ({
   outputAudioTracks,
   estimatedOutputBytes,
   unconstrainedCrfBytes,
+  isFrameRateAndSizeEnabled,
+  onToggleFrameRateAndSize,
 }: Props & {
   /** The audio track picker, when the file has several audio tracks. */
   audioTrackPicker: React.ReactNode;
@@ -98,6 +100,9 @@ export const VideoEncoderSettings = ({
   outputAudioTracks?: number;
   estimatedOutputBytes?: number | null;
   unconstrainedCrfBytes?: number | null;
+  /** Whether the optional "Frame rate and size" section is enabled. */
+  isFrameRateAndSizeEnabled: boolean;
+  onToggleFrameRateAndSize: (enabled: boolean) => void;
 }) => {
   const encoderName = videoEncoderOf(settings);
   const encoder = VIDEO_ENCODERS[encoderName];
@@ -150,7 +155,11 @@ export const VideoEncoderSettings = ({
 
       {/* Frame rate and size, for re-encoded video (not stream copy). */}
       {!isCopy && (
-        <Subsection title="Frame rate and size">
+        <Subsection
+          title="Frame rate and size"
+          enabled={isFrameRateAndSizeEnabled}
+          onToggle={onToggleFrameRateAndSize}
+        >
           <div className="grid grid-cols-1 gap-3 sm:grid-cols-3">
             <PresetSelectWithCustom
               id="video_fps"
