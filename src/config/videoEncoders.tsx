@@ -209,7 +209,7 @@ export const VIDEO_ENCODERS: Record<string, VideoEncoder> = {
   copy: {
     label: 'Copy video (remux — no re-encoding)',
     group: 'Popular',
-    containers: ['mp4', 'mkv', 'mov', 'webm', 'avi', 'ts', 'flv', 'nut'],
+    containers: ['mkv', 'mp4', 'mov', 'webm', 'avi', 'ts', 'flv', 'nut'],
     note: 'Copies the video stream unchanged — very fast and lossless. Fails if the chosen container cannot hold the input\'s video codec. Crop, rotate, resize, and frame rate require re-encoding.',
   },
   libx264: {
@@ -527,26 +527,43 @@ export const originalContainerOf = (inputFilename?: string): Container | undefin
   return ext && Object.hasOwn(CONTAINERS, ext) ? ext as Container : undefined;
 };
 
+/** The selected video's container, or 'unknown' when a video file has an unmapped extension. */
+export type OriginalContainer = Container | 'unknown';
+
 /**
  * The chosen container if the encoder supports it, else the encoder's default.
- * When `settings.videoContainer` is `'original'`, uses `originalContainer` if the encoder supports it.
+ * When `settings.videoContainer` is `'original'`:
+ * - Uses `originalContainer` if known and supported by the encoder.
+ * - Falls back to MKV (when the encoder supports MKV and holds audio) for unknown video extensions.
+ * - Falls back to the encoder's default container when no video is selected or the known container is unsupported.
  */
-export const videoContainerOf = (settings: FormatSettings, originalContainer?: Container): Container => {
+export const videoContainerOf = (settings: FormatSettings, originalContainer?: OriginalContainer): Container => {
   const { containers } = VIDEO_ENCODERS[videoEncoderOf(settings)];
-  const chosen = settings.videoContainer === 'original' ? originalContainer : settings.videoContainer;
-  return chosen && containers.includes(chosen as Container) ? chosen as Container : containers[0];
+  if (settings.videoContainer === 'original') {
+    if (originalContainer === 'unknown') {
+      return containerHoldsAudio(containers[0]) && containers.includes('mkv') ? 'mkv' : containers[0];
+    }
+    return originalContainer && containers.includes(originalContainer) ? originalContainer : containers[0];
+  }
+  return containers.includes(settings.videoContainer as Container)
+    ? settings.videoContainer as Container
+    : containers[0];
 };
 
 /** Whether the resolved video container is using the selected video's original container. */
-export const usesOriginalContainer = (settings: FormatSettings, originalContainer?: Container): boolean =>
+export const usesOriginalContainer = (settings: FormatSettings, originalContainer?: OriginalContainer): boolean =>
   settings.videoContainer === 'original'
-  && Boolean(originalContainer && VIDEO_ENCODERS[videoEncoderOf(settings)].containers.includes(originalContainer));
+  && Boolean(
+    originalContainer
+    && originalContainer !== 'unknown'
+    && VIDEO_ENCODERS[videoEncoderOf(settings)].containers.includes(originalContainer),
+  );
 
 /**
  * Default audio handling for a video container: stream-copy when keeping the input's original
  * container (unless it forbids audio copy) or for MKV/NUT, else re-encode.
  */
-export const defaultVideoAudioOf = (settings: FormatSettings, originalContainer?: Container): 'encode' | 'copy' => {
+export const defaultVideoAudioOf = (settings: FormatSettings, originalContainer?: OriginalContainer): 'encode' | 'copy' => {
   const container = CONTAINERS[videoContainerOf(settings, originalContainer)];
   if (usesOriginalContainer(settings, originalContainer) && !container.noAudioCopy) return 'copy';
   return container.defaultAudio ?? 'encode';
@@ -556,7 +573,7 @@ export const defaultVideoAudioOf = (settings: FormatSettings, originalContainer?
  * How a re-encoded video's audio is encoded: the container's fixed audio, or the chosen audio
  * format if the container takes it, else the container's default. Undefined if it holds no audio.
  */
-export const videoAudioEncodingOf = (settings: FormatSettings, originalContainer?: Container):
+export const videoAudioEncodingOf = (settings: FormatSettings, originalContainer?: OriginalContainer):
   { format?: VideoAudioFormat; label: string; args: string[]; stereoOnly?: true } | undefined => {
   const container = CONTAINERS[videoContainerOf(settings, originalContainer)];
   if (container.fixedAudio) return container.fixedAudio;
@@ -570,15 +587,16 @@ export const videoAudioEncodingOf = (settings: FormatSettings, originalContainer
 /**
  * Fresh default settings for a newly selected file (or blank defaults when cleared).
  * Video inputs default to keeping their original container whenever the default encoder supports
- * it, with audio set to that container's default (stream copy for original/MKV/NUT, else re-encode).
+ * it (or MKV for unknown extensions), with audio set to that container's default.
  */
 export const defaultSettingsForFile = (file?: Pick<File, 'name' | 'type'>): FormatSettings => {
   if (!file) return DEFAULT_SETTINGS;
   const outputType = isImageFile(file) ? 'image' : isVideoFile(file) ? 'video' : 'audio';
   const base: FormatSettings = { ...DEFAULT_SETTINGS, outputType };
   if (outputType !== 'video') return base;
+  const originalContainer: OriginalContainer = originalContainerOf(file.name) ?? 'unknown';
   return {
     ...base,
-    videoAudio: defaultVideoAudioOf(base, originalContainerOf(file.name)),
+    videoAudio: defaultVideoAudioOf(base, originalContainer),
   };
 };

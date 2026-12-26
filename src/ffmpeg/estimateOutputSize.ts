@@ -2,7 +2,7 @@ import { FORMATS, type Codec, type FormatSettings } from '../config/formats';
 import {
   CONTAINERS,
   VIDEO_ENCODERS,
-  type Container,
+  type OriginalContainer,
   videoAudioEncodingOf,
   videoContainerOf,
   videoEncoderOf,
@@ -29,7 +29,7 @@ export interface EstimateInput {
   settings: FormatSettings;
   hasVideoStream: boolean;
   isImageInput: boolean;
-  originalContainer?: Container;
+  originalContainer?: OriginalContainer;
   /** False when ffprobe confirmed the input has no audio streams. */
   hasAudioStream?: boolean;
   /** Probed bitrate (in bits/sec) of the selected audio track(s), used when copying audio. */
@@ -119,7 +119,7 @@ const resolveOutputDimensions = (
 };
 
 interface VideoAudioEstimateOptions {
-  originalContainer?: Container;
+  originalContainer?: OriginalContainer;
   hasAudioStream?: boolean;
   audioBitrate?: number;
   outputAudioTracks?: number;

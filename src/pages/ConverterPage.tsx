@@ -37,7 +37,7 @@ import ConversionProgressModal from '../components/converter/ConversionProgressM
 import MediaInfoPanel from '../components/converter/MediaInfoPanel';
 import OutputPreview from '../components/converter/OutputPreview';
 import { DEFAULT_SETTINGS, FORMATS, type Codec, type FormatSettings, type SetSetting } from '../config/formats';
-import { defaultSettingsForFile, originalContainerOf, videoEncoderOf } from '../config/videoEncoders';
+import { defaultSettingsForFile, originalContainerOf, videoEncoderOf, type OriginalContainer } from '../config/videoEncoders';
 import { ImageEncoderSettings, ImageFormatPicker } from '../components/converter/ImageSettings';
 import { VideoEncoderSettings, VideoFormatPicker } from '../components/converter/VideoSettings';
 // General Components
@@ -214,7 +214,7 @@ const ConverterPage = (): React.JSX.Element => {
   // conversion behaves as if "I want an audio file" is selected.
   const hasVideoStream = !(mediaInfo && !videoStream);
   const isVideoInput = !isImageInput && Boolean(inputFile && (videoStream !== undefined || (hasVideoStream && isVideoFile(inputFile))));
-  const originalContainer = isVideoInput ? originalContainerOf(inputFile?.name) : undefined;
+  const originalContainer: OriginalContainer | undefined = isVideoInput ? (originalContainerOf(inputFile?.name) ?? 'unknown') : undefined;
   const keepsVideo = Boolean(audioFormat.keepVideo && settings.isKeepVideo && hasVideoStream);
   const effectiveSettings: FormatSettings = {
     ...settings,

@@ -4,7 +4,7 @@ import {
   defaultVideoAudioOf,
   usesOriginalContainer,
   videoContainerOf,
-  type Container,
+  type OriginalContainer,
 } from '../config/videoEncoders';
 
 /**
@@ -16,7 +16,7 @@ import {
 export const useVideoAudioDefault = (
   settings: FormatSettings,
   setSetting: SetSetting,
-  originalContainer?: Container,
+  originalContainer?: OriginalContainer,
 ) => {
   const isVideoOutput = settings.outputType === 'video';
   const resolvedContainer = videoContainerOf(settings, originalContainer);
