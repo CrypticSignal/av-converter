@@ -20,6 +20,9 @@ Convert audio, video and image files right in your browser using FFmpeg and WebA
 <p>
   <img src="screenshot.png" alt="converter screenshot" width="480" />
 </p>
+<p>
+  <img src="screenshot-modal.png" alt="conversion progress modal screenshot" width="480" />
+</p>
 
 </div>
 
