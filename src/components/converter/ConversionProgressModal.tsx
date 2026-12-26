@@ -1,4 +1,4 @@
-import { useEffect, useRef, useState } from 'react';
+import { useLayoutEffect, useRef, useState } from 'react';
 import { Dialog } from '@base-ui/react/dialog';
 import { formatDuration, type OperationProgress } from '../../utils/progress';
 import Alert, { type AlertSeverity } from '../ui/Alert';
@@ -35,6 +35,7 @@ const ConversionProgressModal = ({
   onCancel,
 }: ConversionProgressModalProps) => {
   const logsRef = useRef<HTMLPreElement>(null);
+  const lastScrollTopRef = useRef(0);
   const [autoScroll, setAutoScroll] = useState(true);
 
   const hasLogs = logs.trim().length > 0;
@@ -48,29 +49,47 @@ const ConversionProgressModal = ({
   );
 
   const handleClose = () => {
+    lastScrollTopRef.current = 0;
     setAutoScroll(true);
     onClose();
   };
 
-  // Keep the log scrolled to the newest line while auto-scroll is active.
-  useEffect(() => {
+  // Keep the log scrolled to the newest line while auto-scroll is active, including when
+  // the log box resizes (e.g. completion alert appearing or mobile viewport height changing).
+  useLayoutEffect(() => {
     const el = logsRef.current;
-    if (open && el && autoScroll) {
+    if (!open || !el || !autoScroll) return;
+    const pinToBottom = () => {
       el.scrollTop = el.scrollHeight;
-    }
-  }, [logs, open, autoScroll]);
+      lastScrollTopRef.current = el.scrollTop;
+    };
+    pinToBottom();
+    if (typeof ResizeObserver === 'undefined') return;
+    const observer = new ResizeObserver(pinToBottom);
+    observer.observe(el);
+    return () => observer.disconnect();
+  }, [logs, open, autoScroll, busy, alert]);
 
   const handleLogsScroll = () => {
     const el = logsRef.current;
     if (!el) return;
     const distanceFromBottom = el.scrollHeight - el.scrollTop - el.clientHeight;
-    setAutoScroll(distanceFromBottom <= 24);
+    const scrolledUp = el.scrollTop < lastScrollTopRef.current - 2;
+    lastScrollTopRef.current = el.scrollTop;
+    if (scrolledUp && distanceFromBottom > 24) {
+      setAutoScroll(false);
+    } else if (distanceFromBottom <= 24) {
+      setAutoScroll(true);
+    }
   };
 
   const jumpToBottom = () => {
     setAutoScroll(true);
     const el = logsRef.current;
-    if (el) el.scrollTop = el.scrollHeight;
+    if (el) {
+      el.scrollTop = el.scrollHeight;
+      lastScrollTopRef.current = el.scrollTop;
+    }
   };
 
   const statusDotClass = busy
@@ -131,9 +150,9 @@ const ConversionProgressModal = ({
             </div>
 
             {/* Body */}
-            <div className="flex min-h-0 flex-1 flex-col gap-3 sm:gap-3.5 overflow-y-auto p-3.5 sm:p-5">
+            <div className="flex min-h-0 flex-1 flex-col gap-3 sm:gap-3.5 overflow-hidden p-3.5 sm:p-5">
               {/* Stage, progress bar & timing stats */}
-              <div className="rounded-xl border border-edge bg-surface-recessed px-3.5 py-3">
+              <div className="shrink-0 rounded-xl border border-edge bg-surface-recessed px-3.5 py-3">
                 <div
                   role="status"
                   aria-live="polite"
@@ -163,7 +182,7 @@ const ConversionProgressModal = ({
 
               {/* Active FFmpeg command */}
               {runningCommand && (
-                <div className="max-h-24 overflow-y-auto rounded-xl border border-edge bg-terminal px-3 py-2 font-mono text-[11px] leading-relaxed text-accent-soft break-all">
+                <div className="shrink-0 max-h-20 sm:max-h-24 overflow-y-auto rounded-xl border border-edge bg-terminal px-3 py-2 font-mono text-[11px] leading-relaxed text-accent-soft break-all">
                   <span className="text-fg-muted">Running </span>
                   <span className="font-semibold text-accent-bright">$</span> {runningCommand}
                 </div>
@@ -171,7 +190,7 @@ const ConversionProgressModal = ({
 
               {/* Auto-scrolling FFmpeg log */}
               <div className="flex min-h-0 flex-1 flex-col gap-1.5">
-                <div className="flex items-center justify-between gap-2">
+                <div className="flex shrink-0 items-center justify-between gap-2">
                   <span className="text-[11px] font-semibold uppercase tracking-wider text-fg-secondary">
                     FFmpeg log
                   </span>
@@ -190,7 +209,7 @@ const ConversionProgressModal = ({
                   tabIndex={0}
                   onScroll={handleLogsScroll}
                   aria-label="Conversion logs"
-                  className={`min-h-[200px] flex-1 sm:max-h-[38vh] overflow-auto rounded-xl border border-edge bg-terminal p-3 font-mono text-[11px] leading-relaxed tabular-nums ${
+                  className={`min-h-0 flex-1 sm:min-h-[200px] sm:max-h-[38vh] overflow-y-auto overscroll-contain rounded-xl border border-edge bg-terminal p-3 font-mono text-[11px] leading-relaxed tabular-nums ${
                     hasLogs ? 'text-accent-bright' : 'text-fg-muted'
                   }`}
                   style={{ whiteSpace: 'pre-wrap', overflowWrap: 'anywhere' }}
@@ -200,7 +219,9 @@ const ConversionProgressModal = ({
               </div>
 
               {!busy && alert && (
-                <Alert severity={alert.severity}>{alert.message}</Alert>
+                <div className="shrink-0">
+                  <Alert severity={alert.severity}>{alert.message}</Alert>
+                </div>
               )}
             </div>
 
