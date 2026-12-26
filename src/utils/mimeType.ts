@@ -5,6 +5,7 @@ const MIME_TYPES: Record<string, string> = {
   // Video
   mp4: 'video/mp4',
   m4v: 'video/mp4',
+  f4v: 'video/mp4',
   webm: 'video/webm',
   mkv: 'video/x-matroska',
   mov: 'video/quicktime',
@@ -12,10 +13,14 @@ const MIME_TYPES: Record<string, string> = {
   ogv: 'video/ogg',
   flv: 'video/x-flv',
   wmv: 'video/x-ms-wmv',
+  asf: 'video/x-ms-asf',
   mpg: 'video/mpeg',
   mpeg: 'video/mpeg',
   ts: 'video/mp2t',
+  mts: 'video/mp2t',
+  m2ts: 'video/mp2t',
   '3gp': 'video/3gpp',
+  '3g2': 'video/3gpp2',
   // Audio
   mp3: 'audio/mpeg',
   wav: 'audio/wav',

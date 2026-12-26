@@ -96,14 +96,29 @@ describe('keeping the video', () => {
     ['MP3', 'input.webm', 'output.mkv'],
     ['MP3', 'input.avi', 'output.avi'],
     ['AAC', 'input.ts', 'output.ts'],
+    ['AAC', 'input.m2ts', 'output.m2ts'],
+    ['MP3', 'input.mpeg', 'output.mpeg'],
     ['MP3', 'input.mkv', 'output.mkv'],
-    ['AAC', 'input.m4v', 'output.mkv'],
+    ['AAC', 'input.m4v', 'output.m4v'],
+    ['FLAC', 'input.m4v', 'output.mkv'],
+    ['AAC', 'input.vob', 'output.mkv'],
     ['AAC', 'input', 'output.mkv'],
     ['DTS', 'input.mp4', 'output.mp4'],
     ['FLAC', 'input.mov', 'output.mkv'],
     ['FLAC', 'input.avi', 'output.mkv'],
   ])('%s with %s writes %s', (codec, input, outputFilename) => {
     expect(run(input, codec, { isKeepVideo: true }).outputFilename).toBe(outputFilename);
+  });
+
+  it('passes an explicit -f muxer when keeping an aliased extension', () => {
+    expect(run('input.m4v', 'AAC', { isKeepVideo: true }).ffmpegArgs.slice(-3))
+      .toEqual(['-f', 'mp4', 'output.m4v']);
+    expect(run('input.m2ts', 'AAC', { isKeepVideo: true }).ffmpegArgs.slice(-3))
+      .toEqual(['-f', 'mpegts', 'output.m2ts']);
+    expect(run('input.mpeg', 'MP3', { isKeepVideo: true }).ffmpegArgs.slice(-3))
+      .toEqual(['-f', 'mpeg', 'output.mpeg']);
+    // Non-alias extensions omit -f.
+    expect(run('input.mp4', 'AAC', { isKeepVideo: true }).ffmpegArgs).not.toContain('-f');
   });
 });
 
@@ -265,11 +280,18 @@ describe('video encoders', () => {
     expect(video({ videoEncoder: 'no-such-encoder', videoContainer: 'mkv' }).ffmpegArgs).toContain('libx264');
   });
 
-  it('extracts the original container from known video extensions', () => {
+  it('extracts the original container from known video extensions and aliases', () => {
     expect(originalContainerOf('movie.mkv')).toBe('mkv');
     expect(originalContainerOf('clip.MOV')).toBe('mov');
     expect(originalContainerOf('a.b.webm')).toBe('webm');
-    expect(originalContainerOf('clip.m4v')).toBeUndefined();
+    expect(originalContainerOf('clip.m4v')).toBe('mp4');
+    expect(originalContainerOf('clip.f4v')).toBe('mp4');
+    expect(originalContainerOf('clip.mpeg')).toBe('mpg');
+    expect(originalContainerOf('clip.mts')).toBe('ts');
+    expect(originalContainerOf('clip.m2ts')).toBe('ts');
+    expect(originalContainerOf('clip.asf')).toBe('wmv');
+    expect(originalContainerOf('clip.3g2')).toBe('3gp');
+    expect(originalContainerOf('movie.vob')).toBeUndefined();
     expect(originalContainerOf('song.mp3')).toBeUndefined();
     expect(originalContainerOf('noext')).toBeUndefined();
     expect(originalContainerOf(undefined)).toBeUndefined();
@@ -290,6 +312,30 @@ describe('video encoders', () => {
     expect(videoContainerOf({ ...base, videoEncoder: 'copy' }, undefined)).toBe('mkv');
 
     expect(createVideoArgs('clip.MOV', { ...base, videoEncoder: 'libx264' }, 'out', 0).outputFilename).toBe('out.mov');
+    // Aliased extensions keep the original extension and pass an explicit -f <muxer>.
+    const m4vRes = createVideoArgs('clip.m4v', { ...base, videoEncoder: 'libx264' }, 'out', 0);
+    expect(m4vRes.outputFilename).toBe('out.m4v');
+    expect(m4vRes.ffmpegArgs.slice(-3)).toEqual(['-f', 'mp4', 'out.m4v']);
+    const m2tsRes = createVideoArgs('clip.m2ts', { ...base, videoEncoder: 'libx264' }, 'out', 0);
+    expect(m2tsRes.outputFilename).toBe('out.m2ts');
+    expect(m2tsRes.ffmpegArgs.slice(-3)).toEqual(['-f', 'mpegts', 'out.m2ts']);
+    const mpegRes = createVideoArgs('clip.mpeg', { ...base, videoEncoder: 'mpeg2video' }, 'out', 0);
+    expect(mpegRes.outputFilename).toBe('out.mpeg');
+    expect(mpegRes.ffmpegArgs.slice(-3)).toEqual(['-f', 'mpeg', 'out.mpeg']);
+    const asfRes = createVideoArgs('clip.asf', { ...base, videoEncoder: 'wmv2' }, 'out', 0);
+    expect(asfRes.outputFilename).toBe('out.asf');
+    expect(asfRes.ffmpegArgs.slice(-3)).toEqual(['-f', 'asf', 'out.asf']);
+    const g2Res = createVideoArgs('clip.3g2', { ...base, videoEncoder: 'h263' }, 'out', 0);
+    expect(g2Res.outputFilename).toBe('out.3g2');
+    expect(g2Res.ffmpegArgs.slice(-3)).toEqual(['-f', '3gp', 'out.3g2']);
+    // Target-size mode also keeps the original alias extension and -f muxer.
+    const m4vTarget = createVideoArgs('clip.m4v', { ...base, videoEncoder: 'libx264', videoQualityMode: 'size', videoTargetMb: '10' }, 'out', 0, [], { start: 0, end: 30 });
+    expect(m4vTarget.outputFilename).toBe('out.m4v');
+    expect(m4vTarget.ffmpegArgs.slice(-3)).toEqual(['-f', 'mp4', 'out.m4v']);
+    // Explicit canonical container pick writes the canonical extension without -f.
+    const explicitMp4 = createVideoArgs('clip.m4v', { ...base, videoEncoder: 'libx264', videoContainer: 'mp4' }, 'out', 0);
+    expect(explicitMp4.outputFilename).toBe('out.mp4');
+    expect(explicitMp4.ffmpegArgs).not.toContain('-f');
     // Uses the original container's audio constraints and encoder-specific container rules.
     expect(createVideoArgs('clip.webm', { ...base, videoEncoder: 'libvpx-vp9', videoAudioFormat: 'AAC' }, 'out', 0).ffmpegArgs)
       .toEqual(expect.arrayContaining(['-c:a', 'libopus', 'out.webm']));
@@ -335,6 +381,17 @@ describe('video encoders', () => {
     expect(mov.videoContainer).toBe('original');
     expect(mov.videoAudio).toBe('copy');
     expect(videoContainerOf(mov, originalContainerOf('clip.MOV'))).toBe('mov');
+
+    // Extension aliases resolve to their matching container in CONTAINERS.
+    const m4v = defaultSettingsForFile({ name: 'clip.m4v', type: 'video/x-m4v' });
+    expect(m4v.outputType).toBe('video');
+    expect(m4v.videoAudio).toBe('copy');
+    expect(videoContainerOf(m4v, originalContainerOf('clip.m4v'))).toBe('mp4');
+
+    const m2ts = defaultSettingsForFile({ name: 'clip.m2ts', type: '' });
+    expect(m2ts.outputType).toBe('video');
+    expect(m2ts.videoAudio).toBe('copy');
+    expect(videoContainerOf(m2ts, originalContainerOf('clip.m2ts'))).toBe('ts');
 
     // WebM cannot hold the default H.264 encoder, so it falls back to MP4 with re-encoded audio,
     // while keeping videoContainer='original' so switching to VP9/AV1/Copy restores Original (.webm).

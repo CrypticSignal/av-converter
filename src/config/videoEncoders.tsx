@@ -520,11 +520,37 @@ export const DEFAULT_VIDEO_ENCODER = 'libx264';
 export const videoEncoderOf = (settings: FormatSettings): string =>
   Object.hasOwn(VIDEO_ENCODERS, settings.videoEncoder) ? settings.videoEncoder : DEFAULT_VIDEO_ENCODER;
 
-/** The input file's container if its extension is one of CONTAINERS, else undefined. */
+/** Known video filename extensions that map directly to a container in CONTAINERS. */
+export const CONTAINER_ALIASES: Record<string, Container> = {
+  mpeg: 'mpg',
+  mts: 'ts',
+  m2ts: 'ts',
+  m4v: 'mp4',
+  f4v: 'mp4',
+  asf: 'wmv',
+  '3g2': '3gp',
+};
+
+/**
+ * Explicit FFmpeg `-f <muxer>` names for containers that have extension aliases, so keeping the
+ * input's original extension (e.g. `.m4v`, which FFmpeg otherwise treats as raw MPEG-4 video)
+ * always uses the canonical container muxer.
+ */
+export const CONTAINER_MUXERS: Partial<Record<Container, string>> = {
+  mp4: 'mp4',
+  mpg: 'mpeg',
+  ts: 'mpegts',
+  wmv: 'asf',
+  '3gp': '3gp',
+};
+
+/** The input file's container if its extension (or alias) maps to one of CONTAINERS, else undefined. */
 export const originalContainerOf = (inputFilename?: string): Container | undefined => {
   if (!inputFilename) return undefined;
   const ext = extensionOf(inputFilename);
-  return ext && Object.hasOwn(CONTAINERS, ext) ? ext as Container : undefined;
+  if (!ext) return undefined;
+  if (Object.hasOwn(CONTAINERS, ext)) return ext as Container;
+  return Object.hasOwn(CONTAINER_ALIASES, ext) ? CONTAINER_ALIASES[ext] : undefined;
 };
 
 /** The selected video's container, or 'unknown' when a video file has an unmapped extension. */
@@ -558,6 +584,27 @@ export const usesOriginalContainer = (settings: FormatSettings, originalContaine
     && originalContainer !== 'unknown'
     && VIDEO_ENCODERS[videoEncoderOf(settings)].containers.includes(originalContainer),
   );
+
+/**
+ * The output filename extension (without leading dot) and optional FFmpeg `-f <muxer>` arguments
+ * for a video conversion. Preserves aliased input extensions (e.g. `.m4v`, `.m2ts`, `.mpeg`) when
+ * keeping the original container, passing `-f <muxer>` so FFmpeg writes the matching container format.
+ */
+export const videoOutputFormatOf = (
+  settings: FormatSettings,
+  inputFilename?: string,
+  originalContainer?: OriginalContainer,
+): { extension: string; formatArgs: string[] } => {
+  const container = videoContainerOf(settings, originalContainer);
+  if (usesOriginalContainer(settings, originalContainer) && inputFilename) {
+    const inputExt = extensionOf(inputFilename);
+    if (inputExt && inputExt !== container && Object.hasOwn(CONTAINER_ALIASES, inputExt)) {
+      const muxer = CONTAINER_MUXERS[container];
+      return { extension: inputExt, formatArgs: muxer ? ['-f', muxer] : [] };
+    }
+  }
+  return { extension: container, formatArgs: [] };
+};
 
 /**
  * Default audio handling for a video container: stream-copy when keeping the input's original

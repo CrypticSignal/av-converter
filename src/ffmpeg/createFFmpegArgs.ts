@@ -1,5 +1,17 @@
 import { FORMATS, type Codec, type FormatSettings } from '../config/formats';
-import { CONTAINERS, VIDEO_ENCODERS, type Container, type OriginalContainer, containerHoldsAudio, originalContainerOf, videoAudioEncodingOf, videoContainerOf, videoEncoderOf } from '../config/videoEncoders';
+import {
+  CONTAINER_ALIASES,
+  CONTAINER_MUXERS,
+  CONTAINERS,
+  VIDEO_ENCODERS,
+  type OriginalContainer,
+  containerHoldsAudio,
+  originalContainerOf,
+  videoAudioEncodingOf,
+  videoContainerOf,
+  videoEncoderOf,
+  videoOutputFormatOf,
+} from '../config/videoEncoders';
 import { extensionOf } from '../utils/filename';
 import {
   applyTargetSizeToEncoderArgs,
@@ -26,15 +38,29 @@ export type MultiPassPlan =
     };
 
 /**
+ * Output extension and optional FFmpeg `-f <muxer>` arguments when keeping the input's video:
+ * preserves the input's container (and aliased extension, e.g. `.m4v` with `-f mp4`) if it can
+ * hold the audio format, else falls back to `.mkv`.
+ */
+export const keepVideoFormat = (codec: Codec, inputFilename: string): { extension: string; formatArgs: string[] } => {
+  const container = originalContainerOf(inputFilename);
+  if (!container) return { extension: '.mkv', formatArgs: [] };
+  const audioFormats: readonly string[] = CONTAINERS[container].audioFormats ?? [];
+  if (!audioFormats.includes(codec)) return { extension: '.mkv', formatArgs: [] };
+  const inputExt = extensionOf(inputFilename);
+  if (inputExt && inputExt !== container && Object.hasOwn(CONTAINER_ALIASES, inputExt)) {
+    const muxer = CONTAINER_MUXERS[container];
+    return { extension: `.${inputExt}`, formatArgs: muxer ? ['-f', muxer] : [] };
+  }
+  return { extension: `.${container}`, formatArgs: [] };
+};
+
+/**
  * The extension of the file that keeps the input's video: the input's own container, unless
  * it can't hold the audio format (or isn't a container we write), then MKV.
  */
-export const keepVideoExtension = (codec: Codec, inputFilename: string): string => {
-  const name = extensionOf(inputFilename);
-  if (!name || !Object.hasOwn(CONTAINERS, name)) return '.mkv';
-  const audioFormats: readonly string[] = CONTAINERS[name as Container].audioFormats ?? [];
-  return audioFormats.includes(codec) ? `.${name}` : '.mkv';
-};
+export const keepVideoExtension = (codec: Codec, inputFilename: string): string =>
+  keepVideoFormat(codec, inputFilename).extension;
 
 /**
  * Make a user-typed name safe as an output filename: path separators would point into
@@ -69,8 +95,9 @@ const audioAllowsAllAudioTracks = (codec: Codec, settings: FormatSettings, input
   if (FORMATS[codec].allAudioTracks) return true;
   if (!FORMATS[codec].keepVideo || !settings.isKeepVideo) return false;
   // Some containers (e.g. FLV) hold only one audio track.
-  const container = inputFilename && keepVideoExtension(codec, inputFilename).slice(1);
-  return !(container && Object.hasOwn(CONTAINERS, container) && CONTAINERS[container as Container].singleAudioTrack);
+  const extension = inputFilename && keepVideoExtension(codec, inputFilename);
+  const container = extension ? originalContainerOf(`x${extension}`) : undefined;
+  return !(container && CONTAINERS[container].singleAudioTrack);
 };
 
 /**
@@ -311,7 +338,8 @@ export const createVideoArgs = (
   // -t then sets the output's length (omitted when cutting cleanly to the end of the file).
   const { seek, length } = trimArgs(trim);
   const effectiveThreads = isCopy ? [] : threadArgs;
-  const outputFilename = `${sanitizeFilename(outputName)}.${containerName}`;
+  const { extension: outputExt, formatArgs } = videoOutputFormatOf(settings, inputFilename, originalContainer);
+  const outputFilename = `${sanitizeFilename(outputName)}.${outputExt}`;
   const filters = isCopy ? [] : frameFilters(settings, edits);
   const baseEncoderArgs = encoder.args?.(settings, containerName) ?? [];
 
@@ -355,7 +383,7 @@ export const createVideoArgs = (
     const buildFinalArgs = (videoArgs: string[], extraOutputArgs: string[] = []): string[] => [
       ...seek, '-i', inputFilename, ...effectiveThreads, ...length,
       ...mapArgs, '-c:v', encoderName, ...withFilters(videoArgs, filters),
-      ...audioArgs, ...faststartArgs, ...extraOutputArgs, outputFilename,
+      ...audioArgs, ...faststartArgs, ...extraOutputArgs, ...formatArgs, outputFilename,
     ];
     const buildPass1Args = (videoArgs: string[]): string[] => [
       ...seek, '-i', inputFilename, ...effectiveThreads, ...length,
@@ -426,7 +454,7 @@ export const createVideoArgs = (
   // MPEG-PS/VOB, or AVI with B-frames) can lack them when stream-copying, so make missing ones up.
   const genpts = isCopy && containerName === 'mkv' ? ['-fflags', '+genpts'] : [];
   return {
-    ffmpegArgs: [...genpts, ...seek, '-i', inputFilename, ...effectiveThreads, ...length, ...args, outputFilename],
+    ffmpegArgs: [...genpts, ...seek, '-i', inputFilename, ...effectiveThreads, ...length, ...args, ...formatArgs, outputFilename],
     outputFilename,
   };
 };
@@ -446,7 +474,9 @@ export const createFFmpegArgs = (
 
   // With the video, keep the input's container if it can hold the audio format; otherwise use MKV.
   const inputExtension = extensionOf(inputFilename);
-  const extension = keepVideo ? keepVideoExtension(codec, inputFilename) : format.extension;
+  const keepVideoTarget = keepVideo ? keepVideoFormat(codec, inputFilename) : undefined;
+  const extension = keepVideoTarget ? keepVideoTarget.extension : format.extension;
+  const formatArgs = keepVideoTarget ? keepVideoTarget.formatArgs : [];
 
   // Say exactly which streams go into the output. Once there's a -map, FFmpeg adds nothing
   // else by itself, so an audio file never picks up video and a single-track file never
@@ -470,7 +500,7 @@ export const createFFmpegArgs = (
   // MPEG-PS, or AVI with B-frames) can lack them, so make the missing ones up. Containers that
   // keep the input's own container have no such problem.
   const genpts = keepVideo && extension === '.mkv' ? ['-fflags', '+genpts'] : [];
-  return { ffmpegArgs: [...genpts, ...seek, '-i', inputFilename, ...length, ...args, outputFilename], outputFilename };
+  return { ffmpegArgs: [...genpts, ...seek, '-i', inputFilename, ...length, ...args, ...formatArgs, outputFilename], outputFilename };
 };
 
 export interface ImageConvertOptions {
