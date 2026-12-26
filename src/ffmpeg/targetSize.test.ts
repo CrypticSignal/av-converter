@@ -43,7 +43,7 @@ describe('targetSize defaults & verified FFmpeg math', () => {
     expect(capped.effectiveVbvInit).toBe(0.75);
     expect(capped.rcLookaheadEnabled).toBe(false);
     expect(capped.rcLookahead).toBeUndefined();
-    expect(capped.defaultRcLookahead).toBe(10); // libx264 default preset is veryfast -> 10 frames
+    expect(capped.defaultRcLookahead).toBe(40); // libx264 default preset is medium -> 40 frames
     expect(capped.qcompEnabled).toBe(false);
     expect(capped.qcomp).toBeUndefined();
     expect(capped.defaultQcomp).toBe(0.6);

@@ -36,7 +36,7 @@ import CommandPreview from '../components/converter/CommandPreview';
 import ConversionProgressModal from '../components/converter/ConversionProgressModal';
 import MediaInfoPanel from '../components/converter/MediaInfoPanel';
 import OutputPreview from '../components/converter/OutputPreview';
-import { DEFAULT_SETTINGS, FORMATS, type Codec, type FormatSettings, type SetSetting } from '../config/formats';
+import { FORMATS, type Codec, type FormatSettings, type SetSetting } from '../config/formats';
 import { defaultSettingsForFile, originalContainerOf, videoEncoderOf, type OriginalContainer } from '../config/videoEncoders';
 import { ImageEncoderSettings, ImageFormatPicker } from '../components/converter/ImageSettings';
 import { VideoEncoderSettings, VideoFormatPicker } from '../components/converter/VideoSettings';
@@ -97,7 +97,7 @@ const ConverterPage = (): React.JSX.Element => {
 
   // The chosen audio format (e.g. 'MP3') and every format's settings (see FormatSettings).
   const [audioCodec, setAudioCodec] = useState<Codec>('MP3');
-  const [settings, setSettings] = useState<FormatSettings>(DEFAULT_SETTINGS);
+  const [settings, setSettings] = useState<FormatSettings>(() => defaultSettingsForFile());
 
   // Selected input file, output filename stem, and per-file editing choices.
   const [inputFile, setInputFile] = useState<File | undefined>(undefined);

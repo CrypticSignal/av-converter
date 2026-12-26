@@ -12,6 +12,7 @@ import LabeledSlider from '../components/ui/LabeledSlider';
 import SelectField from '../components/ui/SelectField';
 import SettingNote from '../components/ui/SettingNote';
 import { DEFAULT_SETTINGS, FORMATS, type Codec, type FormatSettings, type SetSetting } from './formats';
+import { isMobileDevice } from '../utils/device';
 import { extensionOf } from '../utils/filename';
 import { isImageFile, isVideoFile } from '../utils/fileType';
 
@@ -151,7 +152,7 @@ const X26X_PRESETS = ['ultrafast', 'superfast', 'veryfast', 'faster', 'fast', 'm
 
 const PresetSelect = ({ value, onChange }: { value: string; onChange: (value: string) => void }) =>
   <SelectField id="video_preset" label="Preset" value={value} onChange={onChange} options={X26X_PRESETS}
-    helperText="Slower presets make a smaller file at the same quality, but take longer. Encoding in a browser is slow, so a fast preset is the default." />;
+    helperText="Slower presets make a smaller file at the same quality, but take longer. Defaults to medium on desktop, and a faster preset on mobile." />;
 
 /** -q:v for FFmpeg's own MPEG-style encoders: 1 is the best quality, 31 the worst. */
 const qscale = (s: FormatSettings) => ['-q:v', s.videoQscale];
@@ -632,14 +633,30 @@ export const videoAudioEncodingOf = (settings: FormatSettings, originalContainer
 };
 
 /**
+ * Default x264 / x265 presets for the current device: `medium` for both on desktop, and faster
+ * presets (`faster` for libx264, `veryfast` for libx265) on mobile.
+ */
+export const defaultPresetsForDevice = (
+  mobile: boolean = isMobileDevice(),
+): Pick<FormatSettings, 'x264Preset' | 'x265Preset'> => (
+  mobile
+    ? { x264Preset: 'faster', x265Preset: 'veryfast' }
+    : { x264Preset: 'medium', x265Preset: 'medium' }
+);
+
+/**
  * Fresh default settings for a newly selected file (or blank defaults when cleared).
  * Video inputs default to keeping their original container whenever the default encoder supports
  * it (or MKV for unknown extensions), with audio set to that container's default.
  */
-export const defaultSettingsForFile = (file?: Pick<File, 'name' | 'type'>): FormatSettings => {
-  if (!file) return DEFAULT_SETTINGS;
+export const defaultSettingsForFile = (
+  file?: Pick<File, 'name' | 'type'>,
+  mobile: boolean = isMobileDevice(),
+): FormatSettings => {
+  const presets = defaultPresetsForDevice(mobile);
+  if (!file) return { ...DEFAULT_SETTINGS, ...presets };
   const outputType = isImageFile(file) ? 'image' : isVideoFile(file) ? 'video' : 'audio';
-  const base: FormatSettings = { ...DEFAULT_SETTINGS, outputType };
+  const base: FormatSettings = { ...DEFAULT_SETTINGS, ...presets, outputType };
   if (outputType !== 'video') return base;
   const originalContainer: OriginalContainer = originalContainerOf(file.name) ?? 'unknown';
   return {
