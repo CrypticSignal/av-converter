@@ -3,8 +3,8 @@ import { extensionOf } from './filename';
 // Extensions of video containers, for files the browser gives no MIME type (common for MKV and
 // other less common formats, especially on Windows).
 const VIDEO_EXTENSIONS = new Set([
-  '3g2', '3gp', 'asf', 'avi', 'f4v', 'flv', 'gif', 'm2ts', 'm4v', 'mkv', 'mov', 'mp4', 'mpeg', 'mpg',
-  'mts', 'ogv', 'rm', 'ts', 'vob', 'webm', 'wmv',
+  '3g2', '3gp', 'amv', 'apng', 'asf', 'avi', 'dv', 'f4v', 'flv', 'gif', 'm2ts', 'm4v', 'mkv', 'mov', 'mp4',
+  'mpeg', 'mpg', 'mts', 'mxf', 'nut', 'ogv', 'rm', 'roq', 'ts', 'vob', 'webm', 'wmv',
 ]);
 
 // Extensions of still image formats (GIF is treated as animated/video above so it defaults to Video

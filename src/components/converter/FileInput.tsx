@@ -16,10 +16,10 @@ interface FileInputProps {
 // Any audio, video, or image type, plus extensions browsers often don't map to one.
 const ACCEPT = [
   "audio/*", "video/*", "image/*",
-  ".3g2", ".3gp", ".aac", ".ac3", ".adpcm", ".aif", ".aifc", ".aiff", ".amr", ".ape", ".asf", ".au", ".avi", ".avif",
-  ".bmp", ".caf", ".dts", ".dtshd", ".eac3", ".f4v", ".flac", ".flv", ".gif", ".heic", ".heif", ".jpeg", ".jpg",
-  ".m2ts", ".m4a", ".m4b", ".m4v", ".mka", ".mkv", ".mlp", ".mov", ".mp2", ".mp3", ".mp4", ".mpeg", ".mpg", ".mts",
-  ".oga", ".ogg", ".ogv", ".opus", ".png", ".ra", ".rm", ".spx", ".thd", ".tif", ".tiff", ".ts", ".tta", ".vob",
+  ".3g2", ".3gp", ".aac", ".ac3", ".adpcm", ".aif", ".aifc", ".aiff", ".amr", ".amv", ".ape", ".apng", ".asf", ".au", ".avi", ".avif",
+  ".bmp", ".caf", ".dts", ".dtshd", ".dv", ".eac3", ".f4v", ".flac", ".flv", ".gif", ".heic", ".heif", ".jpeg", ".jpg",
+  ".m2ts", ".m4a", ".m4b", ".m4v", ".mka", ".mkv", ".mlp", ".mov", ".mp2", ".mp3", ".mp4", ".mpeg", ".mpg", ".mts", ".mxf", ".nut",
+  ".oga", ".ogg", ".ogv", ".opus", ".png", ".ra", ".rm", ".roq", ".spx", ".thd", ".tif", ".tiff", ".ts", ".tta", ".vob",
   ".w64", ".wav", ".webm", ".webp", ".wma", ".wmv", ".wv",
 ].join(",");
 
