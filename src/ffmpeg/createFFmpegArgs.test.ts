@@ -1,6 +1,6 @@
 import { describe, expect, it } from 'vitest';
 import { buildConversionArgs, createFFmpegArgs, createImageArgs, createVideoArgs, sanitizeFilename, STEREO_AT_MOST, type AudioTrack } from './createFFmpegArgs';
-import { CONTAINERS, VIDEO_ENCODERS, defaultVideoAudioOf, originalContainerOf, videoContainerOf } from '../config/videoEncoders';
+import { CONTAINERS, VIDEO_ENCODERS, defaultSettingsForFile, defaultVideoAudioOf, originalContainerOf, usesOriginalContainer, videoContainerOf } from '../config/videoEncoders';
 import { DEFAULT_SETTINGS, type Codec, type FormatSettings } from '../config/formats';
 
 const run = (input: string, codec: Codec, settings: Partial<FormatSettings>, track: AudioTrack = 0, outputName = 'output') =>
@@ -308,6 +308,42 @@ describe('video encoders', () => {
     expect(defaultVideoAudioOf({ ...base, videoContainer: 'mp4' }, 'mp4')).toBe('encode');
     expect(defaultVideoAudioOf({ ...base, videoContainer: 'mkv' }, 'mp4')).toBe('copy');
     expect(defaultVideoAudioOf({ ...base, videoContainer: 'nut' }, 'mp4')).toBe('copy');
+  });
+
+  it('resets settings to defaults per selected file, keeping Original container when supported', () => {
+    expect(defaultSettingsForFile(undefined)).toEqual(DEFAULT_SETTINGS);
+
+    const mp4 = defaultSettingsForFile({ name: 'clip.mp4', type: 'video/mp4' });
+    expect(mp4.outputType).toBe('video');
+    expect(mp4.videoEncoder).toBe('libx264');
+    expect(mp4.videoContainer).toBe('original');
+    expect(mp4.videoAudio).toBe('copy');
+    expect(mp4.videoQualityMode).toBe('crf');
+    expect(usesOriginalContainer(mp4, originalContainerOf('clip.mp4'))).toBe(true);
+    expect(videoContainerOf(mp4, originalContainerOf('clip.mp4'))).toBe('mp4');
+
+    const mov = defaultSettingsForFile({ name: 'clip.MOV', type: '' });
+    expect(mov.videoContainer).toBe('original');
+    expect(mov.videoAudio).toBe('copy');
+    expect(videoContainerOf(mov, originalContainerOf('clip.MOV'))).toBe('mov');
+
+    // WebM cannot hold the default H.264 encoder, so it falls back to MP4 with re-encoded audio,
+    // while keeping videoContainer='original' so switching to VP9/AV1/Copy restores Original (.webm).
+    const webm = defaultSettingsForFile({ name: 'clip.webm', type: 'video/webm' });
+    expect(webm.outputType).toBe('video');
+    expect(webm.videoContainer).toBe('original');
+    expect(webm.videoAudio).toBe('encode');
+    expect(usesOriginalContainer(webm, originalContainerOf('clip.webm'))).toBe(false);
+    expect(videoContainerOf(webm, originalContainerOf('clip.webm'))).toBe('mp4');
+    expect(usesOriginalContainer({ ...webm, videoEncoder: 'libvpx-vp9' }, originalContainerOf('clip.webm'))).toBe(true);
+
+    // Unknown video container extension falls back to MP4 with re-encoded audio.
+    const m4v = defaultSettingsForFile({ name: 'clip.m4v', type: 'video/x-m4v' });
+    expect(m4v.outputType).toBe('video');
+    expect(m4v.videoAudio).toBe('encode');
+
+    expect(defaultSettingsForFile({ name: 'song.flac', type: 'audio/flac' }).outputType).toBe('audio');
+    expect(defaultSettingsForFile({ name: 'photo.png', type: 'image/png' }).outputType).toBe('image');
   });
 
   it('offers every container it lists, and each encoder\'s containers exist', () => {

@@ -11,8 +11,9 @@ import React from 'react';
 import LabeledSlider from '../components/ui/LabeledSlider';
 import SelectField from '../components/ui/SelectField';
 import SettingNote from '../components/ui/SettingNote';
-import { FORMATS, type Codec, type FormatSettings, type SetSetting } from './formats';
+import { DEFAULT_SETTINGS, FORMATS, type Codec, type FormatSettings, type SetSetting } from './formats';
 import { extensionOf } from '../utils/filename';
+import { isImageFile, isVideoFile } from '../utils/fileType';
 
 export type Container =
   | 'mp4' | 'webm' | 'mkv' | 'mov' | 'avi' | 'nut' | 'flv' | 'wmv' | 'mpg' | 'ts' | 'ogv'
@@ -564,4 +565,20 @@ export const videoAudioEncodingOf = (settings: FormatSettings, originalContainer
     ? settings.videoAudioFormat as VideoAudioFormat : container.audioFormats[0];
   const { label, args, stereoOnly } = VIDEO_AUDIO_FORMATS[format];
   return { format, label, args: args(settings), stereoOnly };
+};
+
+/**
+ * Fresh default settings for a newly selected file (or blank defaults when cleared).
+ * Video inputs default to keeping their original container whenever the default encoder supports
+ * it, with audio set to that container's default (stream copy for original/MKV/NUT, else re-encode).
+ */
+export const defaultSettingsForFile = (file?: Pick<File, 'name' | 'type'>): FormatSettings => {
+  if (!file) return DEFAULT_SETTINGS;
+  const outputType = isImageFile(file) ? 'image' : isVideoFile(file) ? 'video' : 'audio';
+  const base: FormatSettings = { ...DEFAULT_SETTINGS, outputType };
+  if (outputType !== 'video') return base;
+  return {
+    ...base,
+    videoAudio: defaultVideoAudioOf(base, originalContainerOf(file.name)),
+  };
 };

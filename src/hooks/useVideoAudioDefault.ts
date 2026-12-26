@@ -11,8 +11,7 @@ import {
  * Picking a container sets the audio to its default: not re-encoded when keeping the input's
  * original container (unless it forbids audio copy) or for MKV and NUT, which hold almost any
  * audio format, else re-encoded. A choice to remove the audio is kept. Switching the output type
- * to Video counts as picking its container. It isn't called on the first render, so settings
- * restored from the last visit aren't overwritten by defaults.
+ * to Video counts as picking its container.
  */
 export const useVideoAudioDefault = (
   settings: FormatSettings,
