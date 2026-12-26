@@ -278,9 +278,16 @@ describe('video encoders', () => {
   it('uses the original container when videoContainer is "original" and supported by the encoder', () => {
     const base = { ...DEFAULT_SETTINGS, outputType: 'video' as const, videoContainer: 'original' };
     expect(videoContainerOf({ ...base, videoEncoder: 'libx264' }, 'mkv')).toBe('mkv');
+    // No video selected uses the encoder's default container; unknown video extension falls back to MKV when supported.
     expect(videoContainerOf({ ...base, videoEncoder: 'libx264' }, undefined)).toBe('mp4');
+    expect(videoContainerOf({ ...base, videoEncoder: 'libx264' }, 'unknown')).toBe('mkv');
+    expect(videoContainerOf({ ...base, videoEncoder: 'gif' }, 'unknown')).toBe('gif');
     // VP8 cannot be written to MP4, so it falls back to its default (WebM).
     expect(videoContainerOf({ ...base, videoEncoder: 'libvpx' }, 'mp4')).toBe('webm');
+    // Copy video falls back to MKV for unsupported, unknown, or absent input containers.
+    expect(videoContainerOf({ ...base, videoEncoder: 'copy' }, 'wmv')).toBe('mkv');
+    expect(videoContainerOf({ ...base, videoEncoder: 'copy' }, 'unknown')).toBe('mkv');
+    expect(videoContainerOf({ ...base, videoEncoder: 'copy' }, undefined)).toBe('mkv');
 
     expect(createVideoArgs('clip.MOV', { ...base, videoEncoder: 'libx264' }, 'out', 0).outputFilename).toBe('out.mov');
     // Uses the original container's audio constraints and encoder-specific container rules.
@@ -290,9 +297,9 @@ describe('video encoders', () => {
       .toThrow('valid audio track');
     expect(createVideoArgs('clip.rm', { ...base, videoEncoder: 'rv20', videoAudio: 'none' }, 'out', 0).ffmpegArgs)
       .toEqual(expect.arrayContaining(['-vf', expect.stringContaining('352:288'), 'out.rm']));
-    // Falls back to the encoder's default container when the input container is unsupported or unknown.
+    // Falls back to the encoder's default container when unsupported, or MKV when unknown.
     expect(createVideoArgs('clip.mp4', { ...base, videoEncoder: 'gif' }, 'out', 0).outputFilename).toBe('out.gif');
-    expect(createVideoArgs('clip.m4v', { ...base, videoEncoder: 'libx264' }, 'out', 0).outputFilename).toBe('out.mp4');
+    expect(createVideoArgs('clip.vob', { ...base, videoEncoder: 'libx264' }, 'out', 0).outputFilename).toBe('out.mkv');
   });
 
   it('defaults video audio to copy when keeping the original container (unless audio copy is unsupported)', () => {
@@ -301,8 +308,9 @@ describe('video encoders', () => {
     expect(defaultVideoAudioOf({ ...base, videoContainer: 'original' }, 'mov')).toBe('copy');
     // Containers that forbid audio copy still default to re-encode.
     expect(defaultVideoAudioOf({ ...base, videoEncoder: 'dvvideo', videoContainer: 'original' }, 'dv')).toBe('encode');
-    // Falling back when no video is selected or encoder doesn't support the input container uses the fallback container's default.
+    // No file selected uses the encoder's default (MP4 -> encode); unknown video extension falls back to MKV (-> copy).
     expect(defaultVideoAudioOf({ ...base, videoContainer: 'original' }, undefined)).toBe('encode');
+    expect(defaultVideoAudioOf({ ...base, videoContainer: 'original' }, 'unknown')).toBe('copy');
     expect(defaultVideoAudioOf({ ...base, videoEncoder: 'libvpx', videoContainer: 'original' }, 'mp4')).toBe('encode');
     // Explicit container picks keep their container defaults.
     expect(defaultVideoAudioOf({ ...base, videoContainer: 'mp4' }, 'mp4')).toBe('encode');
@@ -318,6 +326,7 @@ describe('video encoders', () => {
     expect(mp4.videoEncoder).toBe('libx264');
     expect(mp4.videoContainer).toBe('original');
     expect(mp4.videoAudio).toBe('copy');
+    expect(mp4.videoAudioFormat).toBe('AAC');
     expect(mp4.videoQualityMode).toBe('crf');
     expect(usesOriginalContainer(mp4, originalContainerOf('clip.mp4'))).toBe(true);
     expect(videoContainerOf(mp4, originalContainerOf('clip.mp4'))).toBe('mp4');
@@ -337,10 +346,14 @@ describe('video encoders', () => {
     expect(videoContainerOf(webm, originalContainerOf('clip.webm'))).toBe('mp4');
     expect(usesOriginalContainer({ ...webm, videoEncoder: 'libvpx-vp9' }, originalContainerOf('clip.webm'))).toBe(true);
 
-    // Unknown video container extension falls back to MP4 with re-encoded audio.
-    const m4v = defaultSettingsForFile({ name: 'clip.m4v', type: 'video/x-m4v' });
-    expect(m4v.outputType).toBe('video');
-    expect(m4v.videoAudio).toBe('encode');
+    // Truly unknown video container extension falls back to MKV with copied audio.
+    const vob = defaultSettingsForFile({ name: 'movie.vob', type: '' });
+    const vobOriginal = originalContainerOf('movie.vob') ?? 'unknown';
+    expect(vob.outputType).toBe('video');
+    expect(vob.videoContainer).toBe('original');
+    expect(vob.videoAudio).toBe('copy');
+    expect(usesOriginalContainer(vob, vobOriginal)).toBe(false);
+    expect(videoContainerOf(vob, vobOriginal)).toBe('mkv');
 
     expect(defaultSettingsForFile({ name: 'song.flac', type: 'audio/flac' }).outputType).toBe('audio');
     expect(defaultSettingsForFile({ name: 'photo.png', type: 'image/png' }).outputType).toBe('image');
@@ -359,7 +372,7 @@ describe('video encoders', () => {
     }
   });
 
-  it('copies the video stream without filters or encoder thread caps when copy is selected', () => {
+  it('copies the video stream without filters or encoder thread caps when copy is selected, and adds +genpts for MKV', () => {
     const args = createVideoArgs(
       'in.mkv',
       { ...DEFAULT_SETTINGS, outputType: 'video', videoEncoder: 'copy', videoContainer: 'mp4', videoWidth: '640', videoFps: '15' },
@@ -374,6 +387,17 @@ describe('video encoders', () => {
       '-map', '0:V:0', '-map', '0:a:0?', '-c:v', 'copy',
       '-c:a', 'aac', '-b:a', '192k', 'output.mp4',
     ]);
+
+    const mkvCopy = createVideoArgs(
+      'movie.vob',
+      { ...DEFAULT_SETTINGS, outputType: 'video', videoEncoder: 'copy', videoContainer: 'original', videoAudio: 'copy' },
+      'output',
+      0,
+    );
+    expect(mkvCopy).toEqual({
+      outputFilename: 'output.mkv',
+      ffmpegArgs: ['-fflags', '+genpts', '-i', 'movie.vob', '-map', '0:V:0', '-map', '0:a:0?', '-c:v', 'copy', '-c:a', 'copy', 'output.mkv'],
+    });
   });
 
   it('uses microsecond precision and -frames:v for exact IDR stream-copy trims, and omits -t when cutting to EOF', () => {

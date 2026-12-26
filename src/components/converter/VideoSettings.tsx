@@ -7,7 +7,7 @@ import React from 'react';
 import type { FormatSettings, SetSetting } from '../../config/formats';
 import { videoHasAudio } from '../../ffmpeg/createFFmpegArgs';
 import {
-  CONTAINERS, VIDEO_AUDIO_FORMATS, VIDEO_ENCODERS, type Container, containerHoldsAudio,
+  CONTAINERS, VIDEO_AUDIO_FORMATS, VIDEO_ENCODERS, type OriginalContainer, containerHoldsAudio,
   usesOriginalContainer, videoAudioEncodingOf, videoContainerOf, videoEncoderOf,
 } from '../../config/videoEncoders';
 import ChoiceGroup from '../ui/ChoiceGroup';
@@ -21,8 +21,8 @@ import TargetSizeSettings from './TargetSizeSettings';
 interface Props {
   settings: FormatSettings;
   set: SetSetting;
-  /** The selected video file's container, when a video file is chosen and its container is known. */
-  originalContainer?: Container;
+  /** The selected video file's container ('unknown' if unmapped, undefined when no video is selected). */
+  originalContainer?: OriginalContainer;
 }
 
 /** The "Video encoder" dropdown's options, grouped as in videoEncoders.tsx. */
@@ -33,7 +33,8 @@ export const VideoFormatPicker = ({ settings, set, originalContainer }: Props) =
   const encoderName = videoEncoderOf(settings);
   const encoder = VIDEO_ENCODERS[encoderName];
   const containers = encoder.containers;
-  const canUseOriginal = Boolean(originalContainer && containers.includes(originalContainer));
+  const knownOriginal = originalContainer && originalContainer !== 'unknown' ? originalContainer : undefined;
+  const canUseOriginal = Boolean(knownOriginal && containers.includes(knownOriginal));
   const containerValue = usesOriginalContainer(settings, originalContainer)
     ? 'original'
     : videoContainerOf(settings, originalContainer);
@@ -56,7 +57,7 @@ export const VideoFormatPicker = ({ settings, set, originalContainer }: Props) =
           value={containerValue}
           onChange={value => set('videoContainer', value)}
           options={[
-            ...(canUseOriginal ? [['original', `Original (.${originalContainer})`] as const] : []),
+            ...(canUseOriginal ? [['original', `Original (.${knownOriginal})`] as const] : []),
             ...containers.map(name => [name, CONTAINERS[name].label] as const),
           ]}
         />

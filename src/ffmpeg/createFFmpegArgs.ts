@@ -1,5 +1,5 @@
 import { FORMATS, type Codec, type FormatSettings } from '../config/formats';
-import { CONTAINERS, VIDEO_ENCODERS, type Container, containerHoldsAudio, originalContainerOf, videoAudioEncodingOf, videoContainerOf, videoEncoderOf } from '../config/videoEncoders';
+import { CONTAINERS, VIDEO_ENCODERS, type Container, type OriginalContainer, containerHoldsAudio, originalContainerOf, videoAudioEncodingOf, videoContainerOf, videoEncoderOf } from '../config/videoEncoders';
 import { extensionOf } from '../utils/filename';
 import {
   applyTargetSizeToEncoderArgs,
@@ -59,10 +59,10 @@ const downmixArgs = (stereoOnly: boolean | undefined, downmixToStereo: boolean):
 export type AudioTrack = number | 'all';
 
 /** Whether a video output has audio: not when it's left out, or the container (e.g. GIF) can't hold any. */
-export const videoHasAudio = (settings: FormatSettings, originalContainer?: Container): boolean =>
+export const videoHasAudio = (settings: FormatSettings, originalContainer?: OriginalContainer): boolean =>
   settings.videoAudio !== 'none' && containerHoldsAudio(videoContainerOf(settings, originalContainer));
 
-const videoAllowsAllAudioTracks = (settings: FormatSettings, originalContainer?: Container): boolean =>
+const videoAllowsAllAudioTracks = (settings: FormatSettings, originalContainer?: OriginalContainer): boolean =>
   videoHasAudio(settings, originalContainer) && !CONTAINERS[videoContainerOf(settings, originalContainer)].singleAudioTrack;
 
 const audioAllowsAllAudioTracks = (codec: Codec, settings: FormatSettings, inputFilename?: string): boolean => {
@@ -79,7 +79,7 @@ const audioAllowsAllAudioTracks = (codec: Codec, settings: FormatSettings, input
  */
 export const allowsAllAudioTracks = (codec: Codec, settings: FormatSettings, inputFilename?: string): boolean =>
   settings.outputType === 'video'
-    ? videoAllowsAllAudioTracks(settings, originalContainerOf(inputFilename))
+    ? videoAllowsAllAudioTracks(settings, inputFilename ? (originalContainerOf(inputFilename) ?? 'unknown') : undefined)
     : audioAllowsAllAudioTracks(codec, settings, inputFilename);
 
 const checkAudioTrack = (audioTrack: AudioTrack, allowsAll: boolean) => {
@@ -279,7 +279,7 @@ export const createVideoArgs = (
   trim?: Trim,
   edits?: VideoEditOptions,
 ): { ffmpegArgs: string[]; outputFilename: string; multiPass?: MultiPassPlan } => {
-  const originalContainer = originalContainerOf(inputFilename);
+  const originalContainer: OriginalContainer = originalContainerOf(inputFilename) ?? 'unknown';
   const encoderName = videoEncoderOf(settings);
   const encoder = VIDEO_ENCODERS[encoderName];
   const containerName = videoContainerOf(settings, originalContainer);
@@ -422,8 +422,11 @@ export const createVideoArgs = (
   }
   args.push(...audioArgs);
 
+  // MKV refuses video packets without a PTS. Inputs from containers that don't need one (e.g.
+  // MPEG-PS/VOB, or AVI with B-frames) can lack them when stream-copying, so make missing ones up.
+  const genpts = isCopy && containerName === 'mkv' ? ['-fflags', '+genpts'] : [];
   return {
-    ffmpegArgs: [...seek, '-i', inputFilename, ...effectiveThreads, ...length, ...args, outputFilename],
+    ffmpegArgs: [...genpts, ...seek, '-i', inputFilename, ...effectiveThreads, ...length, ...args, outputFilename],
     outputFilename,
   };
 };

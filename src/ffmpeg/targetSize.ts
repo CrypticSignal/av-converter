@@ -3,7 +3,7 @@
  * and size estimation helpers based on "The Complete Guide to Constrained File Size Encoding with FFmpeg".
  */
 import type { FormatSettings } from '../config/formats';
-import { CONTAINERS, videoAudioEncodingOf, type Container } from '../config/videoEncoders';
+import { CONTAINERS, videoAudioEncodingOf, type Container, type OriginalContainer } from '../config/videoEncoders';
 
 export type SizeConstrainingMethod =
   | 'capped-crf'
@@ -342,7 +342,7 @@ export const resolveAudioBudgetKbps = (
   settings: FormatSettings,
   container: Container,
   options: {
-    originalContainer?: Container;
+    originalContainer?: OriginalContainer;
     hasAudioStream?: boolean;
     audioBitrateBps?: number;
     outputAudioTracks?: number;

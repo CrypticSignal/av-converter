@@ -4,7 +4,7 @@
  */
 import React, { useState } from 'react';
 import type { FormatSettings, SetSetting } from '../../config/formats';
-import { videoContainerOf, videoEncoderOf, type Container } from '../../config/videoEncoders';
+import { videoContainerOf, videoEncoderOf, type OriginalContainer } from '../../config/videoEncoders';
 import { resolveVideoFps, videoHasAudio } from '../../ffmpeg/createFFmpegArgs';
 import {
   encoderRateControlCaps,
@@ -244,7 +244,7 @@ const TargetSizeEncoderQualityControls = ({
 export interface TargetSizeSettingsProps {
   settings: FormatSettings;
   set: SetSetting;
-  originalContainer?: Container;
+  originalContainer?: OriginalContainer;
   clipDuration?: number;
   probedFps?: number;
   probedHeight?: number;
