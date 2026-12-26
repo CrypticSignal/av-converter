@@ -163,7 +163,7 @@ describe('video encoders', () => {
     expect(video({ videoEncoder: 'libx264', videoContainer: 'mp4' }, 1)).toEqual({
       outputFilename: 'output.mp4',
       ffmpegArgs: ['-i', 'in.mkv', '-map', '0:V:0', '-map', '0:a:1?', '-c:v', 'libx264',
-        '-crf', '23', '-preset', 'veryfast', '-pix_fmt', 'yuv420p', '-c:a', 'aac', '-b:a', '192k', 'output.mp4'],
+        '-crf', '23', '-preset', 'medium', '-pix_fmt', 'yuv420p', '-c:a', 'aac', '-b:a', '192k', 'output.mp4'],
     });
   });
 
@@ -414,6 +414,19 @@ describe('video encoders', () => {
 
     expect(defaultSettingsForFile({ name: 'song.flac', type: 'audio/flac' }).outputType).toBe('audio');
     expect(defaultSettingsForFile({ name: 'photo.png', type: 'image/png' }).outputType).toBe('image');
+
+    // Desktop defaults to medium for both libx264 and libx265; mobile uses faster for libx264 and veryfast for libx265.
+    const desktopBlank = defaultSettingsForFile(undefined, false);
+    expect(desktopBlank.x264Preset).toBe('medium');
+    expect(desktopBlank.x265Preset).toBe('medium');
+
+    const mobileBlank = defaultSettingsForFile(undefined, true);
+    expect(mobileBlank.x264Preset).toBe('faster');
+    expect(mobileBlank.x265Preset).toBe('veryfast');
+
+    const mobileVideo = defaultSettingsForFile({ name: 'clip.mp4', type: 'video/mp4' }, true);
+    expect(mobileVideo.x264Preset).toBe('faster');
+    expect(mobileVideo.x265Preset).toBe('veryfast');
   });
 
   it('offers every container it lists, and each encoder\'s containers exist', () => {
@@ -536,7 +549,7 @@ describe('video encoders', () => {
       [],
       { start: 10, end: 70 },
     ).ffmpegArgs;
-    expect(withOptionalParams[withOptionalParams.indexOf('-x264-params') + 1]).toBe('vbv-init=0.75:rc-lookahead=10:qcomp=0.6');
+    expect(withOptionalParams[withOptionalParams.indexOf('-x264-params') + 1]).toBe('vbv-init=0.75:rc-lookahead=40:qcomp=0.6');
     expect(withOptionalParams[withOptionalParams.indexOf('-g') + 1]).toBe('250');
   });
 
