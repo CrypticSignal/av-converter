@@ -1,4 +1,4 @@
-import { FormEvent, useEffect, useRef, useState } from 'react';
+import { FormEvent, useCallback, useEffect, useRef, useState } from 'react';
 import Alert from '../components/ui/Alert';
 import Button from '../components/ui/Button';
 import SelectField from '../components/ui/SelectField';
@@ -43,14 +43,70 @@ export default function DownloadPage() {
   const [readyDownload, setReadyDownload] = useState<{ url: string; filename: string } | null>(null);
   const abortControllerRef = useRef<AbortController | null>(null);
   const [progress, setProgress] = useState<OperationProgress>({ stage: 'Ready' });
+  const pendingLogsRef = useRef('');
+  const logFlushFrameRef = useRef<number | null>(null);
+
+  const cancelScheduledLogFlush = useCallback(() => {
+    if (logFlushFrameRef.current !== null) {
+      cancelAnimationFrame(logFlushFrameRef.current);
+      logFlushFrameRef.current = null;
+    }
+  }, []);
+
+  const flushPendingLogs = useCallback(() => {
+    cancelScheduledLogFlush();
+    const buffered = pendingLogsRef.current;
+    if (!buffered) return;
+    pendingLogsRef.current = '';
+    setLogs(previous => (previous + buffered).slice(-100_000));
+  }, [cancelScheduledLogFlush]);
+
+  // Batch yt-dlp log lines per animation frame so verbose downloads don't re-render on every line.
+  const appendLog = useCallback((message: string) => {
+    pendingLogsRef.current += `${message}\n`;
+    if (pendingLogsRef.current.length > 100_000) {
+      pendingLogsRef.current = pendingLogsRef.current.slice(-100_000);
+    }
+    if (logFlushFrameRef.current === null) {
+      logFlushFrameRef.current = requestAnimationFrame(() => {
+        logFlushFrameRef.current = null;
+        const buffered = pendingLogsRef.current;
+        if (!buffered) return;
+        pendingLogsRef.current = '';
+        setLogs(previous => (previous + buffered).slice(-100_000));
+      });
+    }
+  }, []);
 
   useEffect(() => () => {
+    cancelScheduledLogFlush();
     const current = abortControllerRef.current;
     abortControllerRef.current = null;
     current?.abort();
-  }, []);
+  }, [cancelScheduledLogFlush]);
+
+  // Warn before accidentally closing or refreshing the tab while a download is running.
+  useEffect(() => {
+    if (!isDownloading) return;
+    const handleBeforeUnload = (event: BeforeUnloadEvent) => {
+      event.preventDefault();
+    };
+    window.addEventListener('beforeunload', handleBeforeUnload);
+    return () => window.removeEventListener('beforeunload', handleBeforeUnload);
+  }, [isDownloading]);
+
+  // Reflect route and live download progress in the browser tab title.
+  useEffect(() => {
+    if (isDownloading) {
+      const pct = progress.percent !== undefined ? `${Math.round(progress.percent)}% — ` : '';
+      document.title = `${pct}${progress.stage} | AV Converter`;
+    } else {
+      document.title = 'Video Downloader — AV Converter';
+    }
+  }, [isDownloading, progress.percent, progress.stage]);
 
   function handleCancel() {
+    flushPendingLogs();
     const current = abortControllerRef.current;
     abortControllerRef.current = null;
     current?.abort();
@@ -66,6 +122,8 @@ export default function DownloadPage() {
     const isActive = () => abortControllerRef.current === requestController && !requestController.signal.aborted;
     setProgress({ stage: 'Loading metadata' });
     setIsDownloading(true);
+    cancelScheduledLogFlush();
+    pendingLogsRef.current = '';
     setLogs('');
     setErrorMessage('');
     setReadyDownload(null);
@@ -107,8 +165,8 @@ export default function DownloadPage() {
             } else if (message.type === 'progress') {
               setProgress(downloadProgress(message));
             } else if (message.type === 'log') {
-              // Keep the latest output, rather than growing memory for hours-long recordings.
-              setLogs(previous => (previous + message.message + '\n').slice(-100_000));
+              // Keep the latest output, batched per frame so hours-long recordings stay responsive.
+              appendLog(message.message);
             } else if (message.type === 'error') {
               throw new Error(message.message);
             } else if (message.type === 'ready') {
@@ -130,6 +188,7 @@ export default function DownloadPage() {
         setProgress({ stage: 'Download failed' });
       }
     } finally {
+      flushPendingLogs();
       if (isActive()) {
         abortControllerRef.current = null;
         setIsDownloading(false);

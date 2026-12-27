@@ -496,6 +496,32 @@ describe('convertFile', () => {
     expect(alerts.some(([severity]) => severity === 'error')).toBe(false);
   });
 
+  it('ignores logs emitted before input mounting completes', async () => {
+    const { convertFile } = await importFresh();
+    const ffmpeg = new FakeFFmpeg();
+    const originalMount = ffmpeg.mount;
+    ffmpeg.mount = async (type, options, mountPoint) => {
+      // Simulate a previous probe emitting an error/trace log while draining in the worker queue.
+      ffmpeg.log('[trace_headers @ 0x1] error from earlier probe');
+      return originalMount(type, options, mountPoint);
+    };
+    const capturedLogs: string[] = [];
+    const alerts: [string, string][] = [];
+    await convertFile(asFFmpeg(ffmpeg), {
+      file: new File(['input'], 'in.wav'),
+      ffmpegArgs: ['-i', 'in.wav', 'out.mp3'],
+      outputFilename: 'out.mp3',
+      knownTimeline: true,
+      isActive: () => true,
+      onAlert: (severity, message) => alerts.push([severity, message]),
+      onStatus: () => {},
+      onLog: message => capturedLogs.push(message),
+      onOutput: vi.fn(),
+    });
+    expect(capturedLogs).toEqual([]);
+    expect(alerts.at(-1)?.[0]).toBe('success');
+  });
+
   describe('multi-pass target-size plans', () => {
     it('executes Pass 1 then Pass 2 for 2-Pass ABR and deletes pass log files afterward', async () => {
       const { convertFile } = await importFresh();

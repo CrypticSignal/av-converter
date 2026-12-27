@@ -7,7 +7,7 @@
  * original input File is always kept untouched and used for probing and actual conversion.
  */
 import type { FFmpeg } from '@ffmpeg/ffmpeg';
-import { loadFFmpeg } from './convertFile';
+import { loadFFmpeg, switchToSingleThread, usesThreads } from './convertFile';
 import {
   fileFromBytes,
   mountDiskOutput,
@@ -23,6 +23,14 @@ import { nonnegative } from '../utils/progress';
 const PREVIEW_INPUT_DIR = '/preview-in';
 const PREVIEW_OUTPUT_DIR = '/preview-out';
 const PREVIEW_FILENAME = 'preview.mp4';
+const STORAGE_FULL = /No space left on device/i;
+
+/**
+ * How long a multi-threaded preview encode may go without any FFmpeg log or progress event before
+ * it counts as hung and retries single-threaded. Shorter than full conversions because previews
+ * use `-preset ultrafast` capped at 640px.
+ */
+export const PREVIEW_STALL_TIMEOUT_MS = 60_000;
 
 /**
  * Maximum video duration (seconds) for which a transcoded browser preview starts automatically.
@@ -146,10 +154,23 @@ export interface GenerateVideoPreviewOptions {
   onProgress?: (progress: VideoPreviewProgress) => void;
 }
 
+class PreviewStorageFullError extends Error {
+  constructor() {
+    super('No space left on device');
+  }
+}
+
+class PreviewThreadError extends Error {
+  constructor(cause: unknown) {
+    super(cause instanceof Error ? cause.message : String(cause), { cause });
+  }
+}
+
 const runPreviewAttempt = async (
   ffmpeg: FFmpeg,
   options: GenerateVideoPreviewOptions,
   mode: PreviewMode,
+  onDisk: boolean,
 ): Promise<GeneratedVideoPreview> => {
   const { file, duration, signal, isActive, onProgress } = options;
   const stillActive = () => isActive() && !signal?.aborted;
@@ -160,13 +181,21 @@ const runPreviewAttempt = async (
   let outputFolder: string[] | undefined;
   let filesTouched = false;
   let effectiveDuration = duration;
+  let storageFull = false;
+  let stalled = false;
+  let lastActivity = Date.now();
 
   const handleLog = ({ message }: { message: string }) => {
-    if (!stillActive() || effectiveDuration !== undefined) return;
-    effectiveDuration = parseFFmpegDuration(message);
+    lastActivity = Date.now();
+    if (!stillActive()) return;
+    if (STORAGE_FULL.test(message)) storageFull = true;
+    if (effectiveDuration === undefined) {
+      effectiveDuration = parseFFmpegDuration(message);
+    }
   };
 
   const handleProgress = ({ time }: { progress: number; time?: number }) => {
+    lastActivity = Date.now();
     if (!stillActive()) return;
     const seconds = nonnegative(time) ? time / 1_000_000 : undefined;
     const percent = effectiveDuration && seconds !== undefined
@@ -181,24 +210,47 @@ const runPreviewAttempt = async (
     await loadFFmpeg(ffmpeg, stillActive);
     checkActive();
 
-    ffmpeg.on('log', handleLog);
-    ffmpeg.on('progress', handleProgress);
     filesTouched = true;
-
     await ffmpeg.deleteFile(PREVIEW_FILENAME).catch(() => {});
     inputMounted = await mountInputFile(ffmpeg, PREVIEW_INPUT_DIR, file);
     if (!inputMounted) throw new Error('Could not read the file for preview.');
     checkActive();
 
-    outputFolder = await mountDiskOutput(ffmpeg, PREVIEW_OUTPUT_DIR, PREVIEW_FILENAME, checkActive);
-    outputMounted = Boolean(outputFolder);
+    if (onDisk) {
+      outputFolder = await mountDiskOutput(ffmpeg, PREVIEW_OUTPUT_DIR, PREVIEW_FILENAME, checkActive);
+      outputMounted = Boolean(outputFolder);
+    }
+
+    // Attach listeners after mounting so any earlier worker command has already drained.
+    ffmpeg.on('log', handleLog);
+    ffmpeg.on('progress', handleProgress);
 
     const inputPath = `${PREVIEW_INPUT_DIR}/${file.name}`;
     const outputPath = outputFolder ? `${PREVIEW_OUTPUT_DIR}/${PREVIEW_FILENAME}` : PREVIEW_FILENAME;
     const args = buildVideoPreviewArgs(inputPath, outputPath, mode);
 
-    const exitCode = await ffmpeg.exec(args, -1, signal ? { signal } : undefined);
+    const threaded = usesThreads(ffmpeg);
+    lastActivity = Date.now();
+    const watchdog = threaded ? setInterval(() => {
+      if (Date.now() - lastActivity < PREVIEW_STALL_TIMEOUT_MS) return;
+      stalled = true;
+      ffmpeg.terminate();
+    }, 1000) : undefined;
+
+    let exitCode: number;
+    try {
+      exitCode = await ffmpeg.exec(args, -1, signal ? { signal } : undefined);
+    } catch (error) {
+      if (stillActive() && threaded && (stalled || !signal?.aborted)) {
+        throw new PreviewThreadError(error);
+      }
+      throw error;
+    } finally {
+      clearInterval(watchdog);
+    }
+
     checkActive();
+    if (storageFull && outputFolder) throw new PreviewStorageFullError();
     if (exitCode !== 0) throw new Error(`FFmpeg preview exited with code ${exitCode}`);
 
     let previewFile: File;
@@ -237,6 +289,35 @@ const runPreviewAttempt = async (
   }
 };
 
+/** Run a preview attempt with disk-full memory fallback and single-threaded recovery on MT stall/crash. */
+const runPreviewWithRecovery = async (
+  ffmpeg: FFmpeg,
+  options: GenerateVideoPreviewOptions,
+  mode: PreviewMode,
+): Promise<GeneratedVideoPreview> => {
+  const stillActive = () => options.isActive() && !options.signal?.aborted;
+  let onDisk = true;
+  const retried = new Set<'storage-full' | 'threads'>();
+  for (;;) {
+    try {
+      return await runPreviewAttempt(ffmpeg, options, mode, onDisk);
+    } catch (error) {
+      if (!stillActive()) throw error;
+      if (error instanceof PreviewStorageFullError && !retried.has('storage-full')) {
+        retried.add('storage-full');
+        onDisk = false;
+        continue;
+      }
+      if (error instanceof PreviewThreadError && !retried.has('threads')) {
+        retried.add('threads');
+        await switchToSingleThread(ffmpeg, stillActive);
+        continue;
+      }
+      throw error;
+    }
+  }
+};
+
 /**
  * Create a browser-playable MP4 preview (with audio) from `file` using FFmpeg.wasm.
  * Tries fast video stream-copy remuxing first when the codec is browser-compatible (e.g. H.264),
@@ -251,10 +332,10 @@ export const generateVideoPreview = async (
   const tryRemuxFirst = !forceTranscode && canRemuxForPreview(videoCodec);
   if (tryRemuxFirst) {
     try {
-      return await runPreviewAttempt(ffmpeg, options, 'remux');
+      return await runPreviewWithRecovery(ffmpeg, options, 'remux');
     } catch (error) {
       if (!isActive() || signal?.aborted || !ffmpeg.loaded) throw error;
     }
   }
-  return runPreviewAttempt(ffmpeg, options, 'transcode');
+  return runPreviewWithRecovery(ffmpeg, options, 'transcode');
 };

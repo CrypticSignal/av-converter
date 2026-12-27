@@ -417,9 +417,11 @@ export const probeKeyframes = async (
   videoCodec: string | undefined,
   isActive: () => boolean,
   onProgress?: (progress: KeyframeProbeProgress) => void,
+  signal?: AbortSignal,
 ): Promise<KeyframeProbeResult> => {
-  const checkActive = () => { if (!isActive()) throw new Error('Keyframe probe superseded'); };
-  await loadFFmpeg(ffmpeg, isActive);
+  const stillActive = () => isActive() && !signal?.aborted;
+  const checkActive = () => { if (!stillActive()) throw new Error('Keyframe probe superseded'); };
+  await loadFFmpeg(ffmpeg, stillActive);
   checkActive();
   onProgress?.({ phase: 'packets' });
   await ffmpeg.deleteFile(KEYFRAMES_OUTPUT).catch(() => {});
@@ -435,7 +437,7 @@ export const probeKeyframes = async (
       '-show_entries', 'format=start_time:stream=codec_name:packet=pts_time,dts_time,flags',
       '-print_format', 'csv',
       filePath, '-o', KEYFRAMES_OUTPUT,
-    ], KEYFRAMES_TIMEOUT_MS);
+    ], KEYFRAMES_TIMEOUT_MS, signal ? { signal } : undefined);
     checkActive();
     if (exitCode !== 0) throw new Error(`ffprobe exited with code ${exitCode}`);
     const output = await ffmpeg.readFile(KEYFRAMES_OUTPUT, 'utf8');
@@ -462,7 +464,7 @@ export const probeKeyframes = async (
     onProgress?.({ phase: 'idr', percent: 0, checked: 0, total: totalKeyframes });
     const traceLines: string[] = [];
     const onLog = ({ message }: { message: string }) => {
-      if (!message.includes('trace_headers')) return;
+      if (!stillActive() || !message.includes('trace_headers')) return;
       traceLines.push(message);
       if (message.includes('Packet:') && message.includes('key frame')) {
         checkedKeyframes = Math.min(totalKeyframes, checkedKeyframes + 1);
@@ -485,7 +487,7 @@ export const probeKeyframes = async (
         '-c:v', 'copy',
         '-bsf:v', 'trace_headers',
         '-f', 'null', '-',
-      ], KEYFRAMES_TIMEOUT_MS);
+      ], KEYFRAMES_TIMEOUT_MS, signal ? { signal } : undefined);
     } finally {
       ffmpeg.off('log', onLog);
     }
@@ -511,7 +513,9 @@ export const probeKeyframes = async (
       excludedNonIdrCount: 0,
     };
   } finally {
-    await ffmpeg.unmount(KEYFRAMES_DIR).catch(() => {});
-    await ffmpeg.deleteFile(KEYFRAMES_OUTPUT).catch(() => {});
+    if (ffmpeg.loaded) {
+      await ffmpeg.unmount(KEYFRAMES_DIR).catch(() => {});
+      await ffmpeg.deleteFile(KEYFRAMES_OUTPUT).catch(() => {});
+    }
   }
 };

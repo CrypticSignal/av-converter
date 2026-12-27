@@ -292,3 +292,43 @@ describe('parseIdrFlagsFromTrace', () => {
     expect(parseIdrFlagsFromTrace(['[trace_headers @ 0x1] Packet: 500 bytes, key frame, pts 0.'], 'vp9')).toEqual([]);
   });
 });
+
+describe('probeKeyframes AbortSignal handling', () => {
+  it('forwards AbortSignal to ffprobe and cleans up when aborted', async () => {
+    const { probeKeyframes } = await import('./probeFile');
+    const controller = new AbortController();
+    const receivedSignals: (AbortSignal | undefined)[] = [];
+    const unmounts: string[] = [];
+    const fakeFFmpeg = {
+      loaded: true,
+      load: async () => true,
+      createDir: async () => true,
+      deleteFile: async () => true,
+      mount: async () => true,
+      unmount: async (dir: string) => { unmounts.push(dir); return true; },
+      ffprobe: async (_args: string[], _timeout?: number, options?: { signal?: AbortSignal }) => {
+        receivedSignals.push(options?.signal);
+        controller.abort();
+        throw new DOMException('Aborted', 'AbortError');
+      },
+      exec: async () => 0,
+      readFile: async () => '',
+      on: () => {},
+      off: () => {},
+    };
+
+    await expect(
+      probeKeyframes(
+        fakeFFmpeg as unknown as import('@ffmpeg/ffmpeg').FFmpeg,
+        new File(['video'], 'clip.mp4'),
+        'h264',
+        () => true,
+        undefined,
+        controller.signal,
+      ),
+    ).rejects.toThrow('Aborted');
+
+    expect(receivedSignals).toEqual([controller.signal]);
+    expect(unmounts).toEqual(['/probe-keyframes']);
+  });
+});

@@ -669,6 +669,7 @@ const MediaEditor = ({
             <button
               key={preset.id}
               type="button"
+              aria-pressed={cropAspectPresetId === preset.id}
               onClick={() => applyAspectPreset(preset.id)}
               className={`cursor-pointer rounded-md border px-2.5 py-1 font-medium transition-colors ${
                 cropAspectPresetId === preset.id
