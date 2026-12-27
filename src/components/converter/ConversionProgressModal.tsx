@@ -1,8 +1,9 @@
 import { useLayoutEffect, useRef, useState } from 'react';
 import { Dialog } from '@base-ui/react/dialog';
-import { formatDuration, type OperationProgress } from '../../utils/progress';
+import type { ConvertedFile } from '../../ffmpeg/convertFile';
+import { formatBytes, formatDuration, type OperationProgress } from '../../utils/progress';
 import Alert, { type AlertSeverity } from '../ui/Alert';
-import Button from '../ui/Button';
+import Button, { BUTTON_CLASSES } from '../ui/Button';
 import ProgressBar from '../ui/ProgressBar';
 
 interface ConversionProgressModalProps {
@@ -13,8 +14,17 @@ interface ConversionProgressModalProps {
   logs: string;
   runningCommand: string;
   alert: { severity: AlertSeverity; message: string } | null;
+  output?: ConvertedFile | null;
   onCancel: () => void;
 }
+
+const formatSizeDelta = (inputSize: number, outputSize: number): { label: string; className: string } | null => {
+  if (inputSize <= 0) return null;
+  const percent = Math.round(((outputSize - inputSize) / inputSize) * 100);
+  if (percent < 0) return { label: `${percent}%`, className: 'bg-accent/12 text-accent-bright border-accent-bright/40' };
+  if (percent > 0) return { label: `+${percent}%`, className: 'bg-amber-500/12 text-amber-300 border-amber-400/25' };
+  return { label: '0%', className: 'bg-surface-elevated text-fg-secondary border-edge-hover' };
+};
 
 const Stat = ({ label, value }: { label: string; value: string }) => (
   <span className="inline-flex items-baseline gap-1.5 text-xs">
@@ -32,11 +42,13 @@ const ConversionProgressModal = ({
   logs,
   runningCommand,
   alert,
+  output,
   onCancel,
 }: ConversionProgressModalProps) => {
   const logsRef = useRef<HTMLPreElement>(null);
   const lastScrollTopRef = useRef(0);
   const [autoScroll, setAutoScroll] = useState(true);
+  const outputDelta = output ? formatSizeDelta(output.inputSize, output.size) : null;
 
   const hasLogs = logs.trim().length > 0;
   const stageLower = progress.stage.toLowerCase();
@@ -218,6 +230,25 @@ const ConversionProgressModal = ({
                 </pre>
               </div>
 
+              {!busy && isSuccess && output && (
+                <div className="shrink-0 flex flex-wrap items-center justify-between gap-2 rounded-xl border border-edge bg-surface-recessed px-3.5 py-2.5 text-xs">
+                  <span className="min-w-0 truncate font-mono font-medium text-fg" title={output.filename}>
+                    {output.filename}
+                  </span>
+                  <div className="flex shrink-0 items-center gap-2 font-mono text-fg-secondary tabular-nums">
+                    <span>
+                      {formatBytes(output.inputSize)} <span className="text-fg-muted">→</span>{' '}
+                      <strong className="text-fg">{formatBytes(output.size)}</strong>
+                    </span>
+                    {outputDelta && (
+                      <span className={`rounded-md border px-1.5 py-0.5 text-[11px] font-medium ${outputDelta.className}`}>
+                        {outputDelta.label}
+                      </span>
+                    )}
+                  </div>
+                </div>
+              )}
+
               {!busy && alert && (
                 <div className="shrink-0">
                   <Alert severity={alert.severity}>{alert.message}</Alert>
@@ -226,15 +257,30 @@ const ConversionProgressModal = ({
             </div>
 
             {/* Footer */}
-            <div className="flex items-center justify-end gap-2.5 border-t border-edge-subtle px-3.5 py-3 sm:px-5">
+            <div className="flex flex-wrap items-center justify-end gap-2.5 border-t border-edge-subtle px-3.5 py-3 sm:px-5">
               {busy ? (
                 <Button variant="outline" onClick={onCancel} className="w-full sm:w-auto">
                   Cancel conversion
                 </Button>
               ) : (
-                <Button variant={isSuccess ? 'primary' : 'outline'} onClick={handleClose} className="w-full sm:w-auto">
-                  {isSuccess ? 'Done' : 'Close'}
-                </Button>
+                <>
+                  {isSuccess && output && (
+                    <a
+                      href={output.url}
+                      download={output.filename}
+                      className={`${BUTTON_CLASSES.primary} h-9 w-full sm:w-auto px-4 text-xs sm:text-sm`}
+                    >
+                      Download
+                    </a>
+                  )}
+                  <Button
+                    variant={isSuccess && !output ? 'primary' : 'outline'}
+                    onClick={handleClose}
+                    className="w-full sm:w-auto"
+                  >
+                    {isSuccess ? 'Done' : 'Close'}
+                  </Button>
+                </>
               )}
             </div>
           </Dialog.Popup>

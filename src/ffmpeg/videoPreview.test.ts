@@ -8,14 +8,17 @@ import {
   canRemuxForPreview,
   generateVideoPreview,
   PREVIEW_SCALE_FILTER,
+  PREVIEW_STALL_TIMEOUT_MS,
   shouldAutoGeneratePreview,
 } from './videoPreview';
 import { discardOutput, prepareOutputFolder, storedOutput } from './outputStorage';
-import { loadFFmpeg } from './convertFile';
+import { loadFFmpeg, switchToSingleThread, usesThreads } from './convertFile';
 
 vi.mock('./convertFile', () => ({
   loadFFmpeg: vi.fn(async (ffmpeg: { loaded: boolean }) => { ffmpeg.loaded = true; }),
   canUseThreads: vi.fn(() => false),
+  usesThreads: vi.fn(() => false),
+  switchToSingleThread: vi.fn(async (ffmpeg: { loaded: boolean }) => { ffmpeg.loaded = true; }),
 }));
 
 vi.mock('./outputStorage', () => ({
@@ -26,15 +29,23 @@ vi.mock('./outputStorage', () => ({
 
 class FakeFFmpeg {
   loaded = false;
+  terminations = 0;
   execs: string[][] = [];
   mounts: [string, unknown, string][] = [];
   unmounts: string[] = [];
   deleted: string[] = [];
+  private rejectExec?: (error: Error) => void;
   private progressListeners = new Set<(event: { progress: number; time?: number }) => void>();
   private logListeners = new Set<(event: { message: string }) => void>();
 
   constructor(private execImpl?: (args: string[], options?: { signal?: AbortSignal }) => Promise<number>) {}
 
+  terminate = () => {
+    this.terminations++;
+    this.loaded = false;
+    this.rejectExec?.(new Error('called FFmpeg.terminate()'));
+  };
+  hang = () => new Promise<number>((_, reject) => { this.rejectExec = reject; });
   on = (event: string, listener: (...args: never[]) => void) => {
     if (event === 'progress') this.progressListeners.add(listener as (event: { progress: number; time?: number }) => void);
     if (event === 'log') this.logListeners.add(listener as (event: { message: string }) => void);
@@ -63,6 +74,8 @@ const asFFmpeg = (fake: FakeFFmpeg) => fake as unknown as FFmpeg;
 
 beforeEach(() => {
   vi.mocked(loadFFmpeg).mockClear();
+  vi.mocked(usesThreads).mockReset().mockReturnValue(false);
+  vi.mocked(switchToSingleThread).mockClear();
   vi.mocked(prepareOutputFolder).mockReset().mockResolvedValue(undefined);
   vi.mocked(storedOutput).mockReset();
   vi.mocked(discardOutput).mockClear();
@@ -235,5 +248,62 @@ describe('generateVideoPreview', () => {
     expect(fake.execs).toHaveLength(1);
     expect(discardOutput).toHaveBeenCalledWith(folder);
     expect(fake.unmounts).toEqual(['/preview-in', '/preview-out']);
+  });
+
+  it('retries in memory when OPFS storage fills up during preview generation', async () => {
+    const folder = ['converted-files', 'tab', '3'];
+    vi.mocked(prepareOutputFolder).mockResolvedValue(folder);
+    let attempt = 0;
+    const fake = new FakeFFmpeg(async () => {
+      attempt++;
+      if (attempt === 1) {
+        fake.emitLog('Error writing trailer of /preview-out/preview.mp4: No space left on device');
+        return 1;
+      }
+      return 0;
+    });
+    const file = new File(['wmv-bytes'], 'clip.wmv');
+
+    const preview = await generateVideoPreview(asFFmpeg(fake), {
+      file,
+      videoCodec: 'wmv2',
+      isActive: () => true,
+    });
+
+    expect(preview.storageFolder).toBeUndefined();
+    expect(fake.execs).toHaveLength(2);
+    expect(fake.execs[0].at(-1)).toBe('/preview-out/preview.mp4');
+    expect(fake.execs[1].at(-1)).toBe('preview.mp4');
+    expect(discardOutput).toHaveBeenCalledWith(folder);
+    expect(fake.readFile).toHaveBeenCalledOnce();
+  });
+
+  it('terminates a stalled multi-threaded preview and retries single-threaded', async () => {
+    vi.useFakeTimers();
+    try {
+      let threaded = true;
+      vi.mocked(usesThreads).mockImplementation(() => threaded);
+      vi.mocked(switchToSingleThread).mockImplementation(async (ffmpeg: { loaded: boolean }) => {
+        threaded = false;
+        ffmpeg.loaded = true;
+      });
+      const fake = new FakeFFmpeg(async () => (threaded ? fake.hang() : 0));
+      const file = new File(['wmv-bytes'], 'clip.wmv');
+
+      const previewPromise = generateVideoPreview(asFFmpeg(fake), {
+        file,
+        videoCodec: 'wmv2',
+        isActive: () => true,
+      });
+      await vi.advanceTimersByTimeAsync(PREVIEW_STALL_TIMEOUT_MS + 1000);
+      const preview = await previewPromise;
+
+      expect(fake.terminations).toBe(1);
+      expect(switchToSingleThread).toHaveBeenCalledOnce();
+      expect(fake.execs).toHaveLength(2);
+      expect(preview.mode).toBe('transcode');
+    } finally {
+      vi.useRealTimers();
+    }
   });
 });

@@ -37,10 +37,12 @@ const Navbar = () => {
           </div>
           <a
             href="https://github.com/CrypticSignal/av-converter"
+            target="_blank"
+            rel="noreferrer"
             aria-label="GitHub repository"
             className="grid place-items-center h-8 w-8 rounded-lg border border-transparent text-fg-secondary hover:border-edge-hover hover:bg-surface-elevated transition-colors focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-accent-bright"
           >
-            <img src={gitHubLogo} alt="GitHub repository" className="block h-4.5 w-4.5 opacity-85 hover:opacity-100 transition-opacity" />
+            <img src={gitHubLogo} alt="" className="block h-4.5 w-4.5 opacity-85 hover:opacity-100 transition-opacity" />
           </a>
         </div>
       </div>

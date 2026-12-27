@@ -22,9 +22,14 @@ let modulePromise: Promise<LibHeifModule> | null = null;
 
 const loadLibHeif = (): Promise<LibHeifModule> => {
   if (!modulePromise) {
-    modulePromise = import('libheif-js/libheif-wasm/libheif-bundle.mjs').then(async mod => {
+    const load = import('libheif-js/libheif-wasm/libheif-bundle.mjs').then(async mod => {
       const exported = mod.default ?? mod;
       return typeof exported === 'function' ? await exported() : exported;
+    });
+    modulePromise = load;
+    // Allow retrying after transient network or load failures instead of caching the rejection.
+    void load.catch(() => {
+      if (modulePromise === load) modulePromise = null;
     });
   }
   return modulePromise;

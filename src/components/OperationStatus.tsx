@@ -10,15 +10,15 @@ const Stat = ({ label, value }: { label: string; value: string }) => (
   </span>
 );
 
-export default function OperationStatus({ progress, busy, logs }: {
-  progress: OperationProgress; busy: boolean; logs: string;
+export default function OperationStatus({ progress, busy, logs, suppressLive = false }: {
+  progress: OperationProgress; busy: boolean; logs: string; suppressLive?: boolean;
 }) {
   const logsRef = useRef<HTMLPreElement>(null);
   // null = automatic (collapsed while idle, auto-expands when busy and logs stream in).
   const [userLogsOpen, setUserLogsOpen] = useState<boolean | null>(null);
 
   const hasLogs = logs.trim().length > 0;
-  const isLogsOpen = userLogsOpen !== null ? userLogsOpen : (busy && hasLogs);
+  const isLogsOpen = suppressLive ? false : (userLogsOpen !== null ? userLogsOpen : (busy && hasLogs));
 
   useEffect(() => {
     const el = logsRef.current;
@@ -40,9 +40,9 @@ export default function OperationStatus({ progress, busy, logs }: {
     >
       <div className="flex items-center justify-between gap-3">
         <div
-          role="status"
-          aria-live="polite"
-          aria-atomic="true"
+          role={suppressLive ? undefined : 'status'}
+          aria-live={suppressLive ? undefined : 'polite'}
+          aria-atomic={suppressLive ? undefined : 'true'}
           className="flex min-w-0 items-center gap-2 text-xs sm:text-[13px] font-medium text-fg"
         >
           <span className={`h-2 w-2 shrink-0 rounded-full ${statusDotClass}`} aria-hidden="true" />

@@ -6,7 +6,7 @@
  * The formats and their settings are defined in src/config/formats.tsx; this page composes the
  * converter steps and coordinates file probing, previewing, and conversion via focused hooks.
  */
-import React, { useState, useRef, useEffect, useCallback } from 'react';
+import React, { useState, useRef, useEffect, useCallback, useMemo } from 'react';
 import type { ConvertedFile } from '../ffmpeg/convertFile';
 import OperationStatus from '../components/OperationStatus';
 import { formatBytes, formatDecimalBytes } from '../utils/progress';
@@ -150,11 +150,13 @@ const ConverterPage = (): React.JSX.Element => {
     probedDurationRef,
     resetProbe,
     cancelIdrProbe,
+    abortIdrProbe,
+    hasPendingIdrProbe,
     waitForIdrProbe,
     probeMediaFile,
     probeIdrKeyframes,
     decodeHeifImage,
-  } = useMediaProbe({ ffmpegRef, getFFmpeg });
+  } = useMediaProbe({ ffmpegRef, getFFmpeg, terminateWorker });
 
   const {
     fallbackPreview,
@@ -189,6 +191,16 @@ const ConverterPage = (): React.JSX.Element => {
     };
   }, [getFFmpeg, teardownPreview, teardownConversion]);
 
+  // Reflect route and live conversion progress in the browser tab title.
+  useEffect(() => {
+    if (isConverting) {
+      const pct = progress.percent !== undefined ? `${Math.round(progress.percent)}% — ` : '';
+      document.title = `${pct}${progress.stage} | AV Converter`;
+    } else {
+      document.title = 'AV Converter';
+    }
+  }, [isConverting, progress.percent, progress.stage]);
+
   // Remaining browser storage for disk-backed outputs (used only for the memory warning).
   const [availableDiskSpaceBytes, setAvailableDiskSpaceBytes] = useState(0);
   useEffect(() => {
@@ -206,9 +218,10 @@ const ConverterPage = (): React.JSX.Element => {
   const isImageOutput = settings.outputType === 'image';
   const isVideoOutput = settings.outputType === 'video';
   const isAudioOutput = settings.outputType === 'audio';
-  const audioStreams = mediaInfo
-    ? mediaInfo.streams.filter(stream => stream.type === 'audio')
-    : [];
+  const audioStreams = useMemo(
+    () => (mediaInfo ? mediaInfo.streams.filter(stream => stream.type === 'audio') : []),
+    [mediaInfo],
+  );
   const videoStream = mediaInfo?.streams.find(stream => stream.type === 'video');
   // False when ffprobe found no video stream: then "Keep the video" isn't offered and the
   // conversion behaves as if "I want an audio file" is selected.
@@ -216,13 +229,13 @@ const ConverterPage = (): React.JSX.Element => {
   const isVideoInput = !isImageInput && Boolean(inputFile && (videoStream !== undefined || (hasVideoStream && isVideoFile(inputFile))));
   const originalContainer: OriginalContainer | undefined = isVideoInput ? (originalContainerOf(inputFile?.name) ?? 'unknown') : undefined;
   const keepsVideo = Boolean(audioFormat.keepVideo && settings.isKeepVideo && hasVideoStream);
-  const effectiveSettings: FormatSettings = {
+  const effectiveSettings = useMemo<FormatSettings>(() => ({
     ...settings,
     ...(!hasVideoStream && settings.isKeepVideo ? { isKeepVideo: false } : {}),
     ...(isVideoOutput && !isFrameRateAndSizeEnabled
       ? { videoFps: 'original', videoWidth: 'original', videoHeight: 'original' }
       : {}),
-  };
+  }), [settings, hasVideoStream, isVideoOutput, isFrameRateAndSizeEnabled]);
   const canKeepAllAudioTracks = allowsAllAudioTracks(
     audioCodec,
     effectiveSettings,
@@ -249,9 +262,12 @@ const ConverterPage = (): React.JSX.Element => {
   const canUseIdrMode = !isFrameCaptureMode && !isImageInput && hasVideoStream && (isVideoOutput || keepsVideo);
   const isIdrModeActive = isEditorVisible && canUseIdrMode && useIdrFrames;
   // Strip IDR-only flags when IDR mode isn't active (e.g. switched to audio-only output).
-  const effectiveTrim: Trim | undefined = hasEditorStep && isEditorVisible && trim
-    ? (isIdrModeActive ? trim : { start: trim.start, end: trim.end })
-    : undefined;
+  const effectiveTrim = useMemo<Trim | undefined>(
+    () => (hasEditorStep && isEditorVisible && trim
+      ? (isIdrModeActive ? trim : { start: trim.start, end: trim.end })
+      : undefined),
+    [hasEditorStep, isEditorVisible, trim, isIdrModeActive],
+  );
   const effectiveCrop = isEditorVisible && canTransformMedia ? crop : null;
   const effectiveRotate = isEditorVisible && canTransformMedia ? rotate : 0;
 
@@ -282,18 +298,22 @@ const ConverterPage = (): React.JSX.Element => {
   // Picking a video container sets its default audio handling.
   useVideoAudioDefault(settings, updateSetting, originalContainer);
 
-  const selectedAudioStreams = effectiveAudioTrack === 'all'
-    ? audioStreams
-    : audioStreams[effectiveAudioTrack] ? [audioStreams[effectiveAudioTrack]] : [];
+  const selectedAudioStreams = useMemo(
+    () => (effectiveAudioTrack === 'all'
+      ? audioStreams
+      : audioStreams[effectiveAudioTrack] ? [audioStreams[effectiveAudioTrack]] : []),
+    [effectiveAudioTrack, audioStreams],
+  );
   const hasProbedAudioStream = mediaInfo ? audioStreams.length > 0 : undefined;
-  const selectedAudioBitrate = sumStreamBitrates(selectedAudioStreams);
+  const selectedAudioBitrate = useMemo(() => sumStreamBitrates(selectedAudioStreams), [selectedAudioStreams]);
+  const inputAudioBitrate = useMemo(() => sumStreamBitrates(audioStreams), [audioStreams]);
   const outputAudioTracks = selectedAudioStreams.length > 0 ? selectedAudioStreams.length : 1;
   const activeClipDuration = effectiveTrim
     ? Math.max(0.1, effectiveTrim.end - effectiveTrim.start)
     : mediaInfo?.duration;
 
   /** Shared argument builder used by both the live command preview and actual conversion. */
-  const buildArgsForFile = (targetFile: File, targetOutputName: string) =>
+  const buildArgsForFile = useCallback((targetFile: File, targetOutputName: string) =>
     buildConversionArgs({
       inputFilename: targetFile.name,
       codec: audioCodec,
@@ -316,10 +336,27 @@ const ConverterPage = (): React.JSX.Element => {
         audioBitrate: selectedAudioBitrate,
         outputAudioTracks,
       },
-    });
+    }), [
+    audioCodec,
+    effectiveSettings,
+    effectiveAudioTrack,
+    isImageInput,
+    isFrameCaptureMode,
+    frameTime,
+    effectiveTrim,
+    effectiveCrop,
+    effectiveRotate,
+    videoStream?.width,
+    videoStream?.height,
+    videoStream?.fps,
+    mediaInfo?.duration,
+    hasProbedAudioStream,
+    selectedAudioBitrate,
+    outputAudioTracks,
+  ]);
 
   // Live FFmpeg command preview computed reactively from the current UI settings.
-  const commandPreview = (() => {
+  const commandPreview = useMemo(() => {
     if (!inputFile || isManualMode || !outputName.trim()) return null;
     try {
       const result = buildArgsForFile(inputFile, outputName.trim());
@@ -332,10 +369,10 @@ const ConverterPage = (): React.JSX.Element => {
     } catch {
       return null;
     }
-  })();
+  }, [inputFile, isManualMode, outputName, buildArgsForFile]);
 
   // Rough output size estimate shown near the output filename as settings change.
-  const estimateInput = inputFile && !isManualMode
+  const estimateInput = useMemo(() => (inputFile && !isManualMode
     ? {
         fileSize: inputFile.size,
         codec: audioCodec,
@@ -345,7 +382,7 @@ const ConverterPage = (): React.JSX.Element => {
         originalContainer,
         hasAudioStream: hasProbedAudioStream,
         audioBitrate: selectedAudioBitrate,
-        inputAudioBitrate: sumStreamBitrates(audioStreams),
+        inputAudioBitrate,
         outputAudioTracks,
         duration: mediaInfo?.duration,
         width: videoStream?.width,
@@ -355,11 +392,38 @@ const ConverterPage = (): React.JSX.Element => {
         crop: effectiveCrop,
         rotate: effectiveRotate,
       }
-    : null;
-  const estimatedOutputBytes = estimateInput ? estimateOutputBytes(estimateInput) : null;
-  const unconstrainedCrfBytes = estimateInput && isVideoOutput && effectiveSettings.videoQualityMode === 'size'
-    ? estimateUnconstrainedCrfBytes(estimateInput)
-    : null;
+    : null), [
+    inputFile,
+    isManualMode,
+    audioCodec,
+    effectiveSettings,
+    hasVideoStream,
+    isImageInput,
+    originalContainer,
+    hasProbedAudioStream,
+    selectedAudioBitrate,
+    inputAudioBitrate,
+    outputAudioTracks,
+    mediaInfo?.duration,
+    videoStream?.width,
+    videoStream?.height,
+    videoStream?.fps,
+    hasEditorStep,
+    isImageOutput,
+    effectiveTrim,
+    effectiveCrop,
+    effectiveRotate,
+  ]);
+  const estimatedOutputBytes = useMemo(
+    () => (estimateInput ? estimateOutputBytes(estimateInput) : null),
+    [estimateInput],
+  );
+  const unconstrainedCrfBytes = useMemo(
+    () => (estimateInput && isVideoOutput && effectiveSettings.videoQualityMode === 'size'
+      ? estimateUnconstrainedCrfBytes(estimateInput)
+      : null),
+    [estimateInput, isVideoOutput, effectiveSettings.videoQualityMode],
+  );
 
   // ---------------------------------------------------------------------------
   // Event handlers.
@@ -370,7 +434,7 @@ const ConverterPage = (): React.JSX.Element => {
     setManualCommandInput(extractManualTail(commandPreview.args, inputFile.name));
     isManualModeRef.current = true;
     setIsManualMode(true);
-    if (idrProbeState?.status === 'loading' && idrProbeState.waitingForPreview) cancelIdrProbe();
+    if (idrProbeState?.status === 'loading') cancelIdrProbe();
     if (isPreviewRunning()) void abortPreview({ status: 'cancelled' });
   };
 
@@ -386,7 +450,7 @@ const ConverterPage = (): React.JSX.Element => {
     useIdrFramesRef.current = enabled;
     setUseIdrFrames(enabled);
     if (!enabled) {
-      if (idrProbeState?.status === 'loading' && idrProbeState.waitingForPreview) cancelIdrProbe();
+      if (idrProbeState?.status === 'loading') cancelIdrProbe();
       setTrim(current => (current ? { start: current.start, end: current.end } : null));
       return;
     }
@@ -510,8 +574,8 @@ const ConverterPage = (): React.JSX.Element => {
       return;
     }
 
-    if (idrProbeState?.status === 'loading') cancelIdrProbe();
     const shouldAbortPreview = hasPendingPreview();
+    const shouldAbortIdr = hasPendingIdrProbe() || idrProbeState?.status === 'loading';
     setIsConversionModalOpen(true);
     startConversion({
       file: inputFile,
@@ -520,7 +584,12 @@ const ConverterPage = (): React.JSX.Element => {
       outputFilename,
       knownTimeline: !isManualMode && !isImageOutput,
       outputDuration: !isManualMode && !isImageOutput && effectiveTrim ? effectiveTrim.end - effectiveTrim.start : undefined,
-      beforeStart: shouldAbortPreview ? () => abortPreview({ status: 'cancelled' }) : undefined,
+      beforeStart: shouldAbortPreview || shouldAbortIdr
+        ? async () => {
+            if (shouldAbortPreview) await abortPreview({ status: 'cancelled' });
+            if (shouldAbortIdr) await abortIdrProbe();
+          }
+        : undefined,
     });
   };
 
@@ -593,7 +662,7 @@ const ConverterPage = (): React.JSX.Element => {
                     isManualModeRef.current = enabled;
                     setIsManualMode(enabled);
                     if (enabled) {
-                      if (idrProbeState?.status === 'loading' && idrProbeState.waitingForPreview) cancelIdrProbe();
+                      if (idrProbeState?.status === 'loading') cancelIdrProbe();
                       if (isPreviewRunning()) void abortPreview({ status: 'cancelled' });
                     }
                   }}
@@ -863,7 +932,7 @@ const ConverterPage = (): React.JSX.Element => {
           )}
         </div>
 
-        <OperationStatus progress={progress} busy={isConverting} logs={logs} />
+        <OperationStatus progress={progress} busy={isConverting} logs={logs} suppressLive={isConversionModalOpen} />
         {isConverting && (
           <div className="mt-3">
             <Button variant="outline" onClick={cancelConversion} className="w-full sm:w-auto">
@@ -891,6 +960,7 @@ const ConverterPage = (): React.JSX.Element => {
         logs={logs}
         runningCommand={runningCommand}
         alert={alert}
+        output={convertedOutput}
         onCancel={cancelConversion}
       />
     </div>

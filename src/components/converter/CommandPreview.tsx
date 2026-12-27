@@ -51,22 +51,50 @@ const renderCommandTokens = (line: string) => {
 
 /** Live FFmpeg command preview card with Copy and "Edit in manual mode" actions. */
 const CommandPreview = ({ command, onEditInManualMode }: CommandPreviewProps) => {
-  const [copied, setCopied] = useState(false);
+  const [copyStatus, setCopyStatus] = useState<'idle' | 'copied' | 'failed'>('idle');
   const timerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
 
   useEffect(() => () => {
     if (timerRef.current !== null) clearTimeout(timerRef.current);
   }, []);
 
-  const copyCommand = () => {
-    void navigator.clipboard?.writeText(command).then(() => {
-      setCopied(true);
-      if (timerRef.current !== null) clearTimeout(timerRef.current);
-      timerRef.current = setTimeout(() => {
-        setCopied(false);
-        timerRef.current = null;
-      }, 1500);
-    }).catch(() => {});
+  const flashCopyStatus = (status: 'copied' | 'failed') => {
+    setCopyStatus(status);
+    if (timerRef.current !== null) clearTimeout(timerRef.current);
+    timerRef.current = setTimeout(() => {
+      setCopyStatus('idle');
+      timerRef.current = null;
+    }, 1800);
+  };
+
+  const fallbackCopy = (text: string): boolean => {
+    const textarea = document.createElement('textarea');
+    textarea.value = text;
+    textarea.setAttribute('readonly', '');
+    textarea.style.position = 'fixed';
+    textarea.style.opacity = '0';
+    document.body.appendChild(textarea);
+    try {
+      textarea.select();
+      return document.execCommand('copy');
+    } catch {
+      return false;
+    } finally {
+      textarea.remove();
+    }
+  };
+
+  const copyCommand = async () => {
+    try {
+      if (navigator.clipboard?.writeText) {
+        await navigator.clipboard.writeText(command);
+        flashCopyStatus('copied');
+        return;
+      }
+    } catch {
+      // Fall through to legacy selection copy (e.g. non-HTTPS origins or restricted permissions).
+    }
+    flashCopyStatus(fallbackCopy(command) ? 'copied' : 'failed');
   };
 
   return (
@@ -79,14 +107,16 @@ const CommandPreview = ({ command, onEditInManualMode }: CommandPreviewProps) =>
           Command preview
         </span>
         <div className="flex items-center gap-1 shrink-0">
-          <Button variant="text" onClick={copyCommand} className="h-7 px-2 text-[11px] sm:text-[11.5px] whitespace-nowrap">
-            {copied ? (
+          <Button variant="text" onClick={() => void copyCommand()} className="h-7 px-2 text-[11px] sm:text-[11.5px] whitespace-nowrap">
+            {copyStatus === 'copied' ? (
               <>
                 <svg viewBox="0 0 24 24" className="h-3.5 w-3.5 text-accent-bright" fill="none" stroke="currentColor" strokeWidth="2.2" strokeLinecap="round" strokeLinejoin="round" aria-hidden="true">
                   <path d="M5 13l4 4L19 7" />
                 </svg>
                 <span className="text-accent-bright">Copied</span>
               </>
+            ) : copyStatus === 'failed' ? (
+              <span className="text-amber-300">Copy failed</span>
             ) : (
               <>
                 <svg viewBox="0 0 24 24" className="hidden sm:block h-3.5 w-3.5 text-fg-muted" fill="none" stroke="currentColor" strokeWidth="1.9" strokeLinecap="round" strokeLinejoin="round" aria-hidden="true">

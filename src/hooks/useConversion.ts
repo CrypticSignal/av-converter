@@ -66,6 +66,44 @@ export const useConversion = ({ ffmpegRef, getFFmpeg, terminateWorker }: UseConv
   // the output cleanup effect won't delete it while it's still being read as the input.
   const chainedInputFolderRef = useRef<string[] | undefined>(undefined);
 
+  const pendingLogsRef = useRef('');
+  const logFlushFrameRef = useRef<number | null>(null);
+
+  const cancelScheduledLogFlush = useCallback(() => {
+    if (logFlushFrameRef.current !== null) {
+      cancelAnimationFrame(logFlushFrameRef.current);
+      logFlushFrameRef.current = null;
+    }
+  }, []);
+
+  const flushPendingLogs = useCallback(() => {
+    cancelScheduledLogFlush();
+    const buffered = pendingLogsRef.current;
+    if (!buffered) return;
+    pendingLogsRef.current = '';
+    setLogs(previous => (previous + buffered).slice(-100_000));
+  }, [cancelScheduledLogFlush]);
+
+  // Batch incoming FFmpeg log lines per animation frame so verbose encodes don't re-render on every line.
+  const appendLog = useCallback((message: string) => {
+    pendingLogsRef.current += `${message}\n`;
+    if (pendingLogsRef.current.length > 100_000) {
+      pendingLogsRef.current = pendingLogsRef.current.slice(-100_000);
+    }
+    if (logFlushFrameRef.current === null) {
+      logFlushFrameRef.current = requestAnimationFrame(() => {
+        logFlushFrameRef.current = null;
+        const buffered = pendingLogsRef.current;
+        if (!buffered) return;
+        pendingLogsRef.current = '';
+        setLogs(previous => (previous + buffered).slice(-100_000));
+      });
+    }
+  }, []);
+
+  // Release any scheduled log flush on unmount.
+  useEffect(() => () => cancelScheduledLogFlush(), [cancelScheduledLogFlush]);
+
   // Release the output's object URL and OPFS folder (unless promoted to input) when replaced or unmounted.
   useEffect(() => () => {
     if (!convertedOutput) return;
@@ -91,6 +129,16 @@ export const useConversion = ({ ffmpegRef, getFFmpeg, terminateWorker }: UseConv
     return () => window.removeEventListener('pagehide', markConversionEnded);
   }, []);
 
+  // Warn before accidentally closing or refreshing the tab while a conversion is running.
+  useEffect(() => {
+    if (!isConverting) return;
+    const handleBeforeUnload = (event: BeforeUnloadEvent) => {
+      event.preventDefault();
+    };
+    window.addEventListener('beforeunload', handleBeforeUnload);
+    return () => window.removeEventListener('beforeunload', handleBeforeUnload);
+  }, [isConverting]);
+
   const clearCancelFallbackTimer = useCallback(() => {
     if (cancelFallbackTimerRef.current !== null) {
       clearTimeout(cancelFallbackTimerRef.current);
@@ -100,13 +148,15 @@ export const useConversion = ({ ffmpegRef, getFFmpeg, terminateWorker }: UseConv
 
   /** Abort and terminate the FFmpeg worker immediately (used on unmount, non-isolated cancel, or abort timeout). */
   const teardownConversion = useCallback(() => {
+    cancelScheduledLogFlush();
+    pendingLogsRef.current = '';
     clearCancelFallbackTimer();
     abortControllerRef.current?.abort();
     abortControllerRef.current = null;
     activeSessionRef.current = null;
     isConvertingRef.current = false;
     terminateWorker();
-  }, [clearCancelFallbackTimer, terminateWorker]);
+  }, [cancelScheduledLogFlush, clearCancelFallbackTimer, terminateWorker]);
 
   /** Release any OPFS folder owned by a previously chained input when the user picks a new file. */
   const discardChainedInput = useCallback(() => {
@@ -134,6 +184,7 @@ export const useConversion = ({ ffmpegRef, getFFmpeg, terminateWorker }: UseConv
    * worker if it doesn't unwind within ABORT_GRACE_MS (or when SharedArrayBuffer is unavailable).
    */
   const cancelConversion = useCallback(() => {
+    flushPendingLogs();
     activeSessionRef.current = null;
     isConvertingRef.current = false;
     const controller = abortControllerRef.current;
@@ -151,7 +202,7 @@ export const useConversion = ({ ffmpegRef, getFFmpeg, terminateWorker }: UseConv
     setIsConverting(false);
     setAlert({ severity: 'info', message: 'Conversion cancelled.' });
     setProgress({ stage: 'Cancelled' });
-  }, [clearCancelFallbackTimer, teardownConversion]);
+  }, [clearCancelFallbackTimer, flushPendingLogs, teardownConversion]);
 
   const startConversion = useCallback(({
     file,
@@ -174,19 +225,23 @@ export const useConversion = ({ ffmpegRef, getFFmpeg, terminateWorker }: UseConv
     isConvertingRef.current = true;
     const controller = new AbortController();
     abortControllerRef.current = controller;
+    cancelScheduledLogFlush();
+    pendingLogsRef.current = '';
     setLogs('');
     setConvertedOutput(null);
     setIsConverting(true);
     markConversionStarted(file.name);
 
     void (async () => {
-      if (beforeStart) {
-        await beforeStart();
-        if (activeSessionRef.current !== currentSession) return;
-      }
-      const ffmpeg = getFFmpeg();
-      const isActive = () => activeSessionRef.current === currentSession && ffmpegRef.current === ffmpeg;
+      let ffmpeg: FFmpeg | undefined;
+      const isActive = () =>
+        activeSessionRef.current === currentSession && (!ffmpeg || ffmpegRef.current === ffmpeg);
       try {
+        if (beforeStart) {
+          await beforeStart();
+          if (activeSessionRef.current !== currentSession) return;
+        }
+        ffmpeg = getFFmpeg();
         await convertFile(ffmpeg, {
           file,
           ffmpegArgs,
@@ -198,8 +253,9 @@ export const useConversion = ({ ffmpegRef, getFFmpeg, terminateWorker }: UseConv
           isActive,
           onAlert: (severity, message) => setAlert({ severity, message }),
           onStatus: setProgress,
-          // Keep only the last 100,000 characters of the log, so a long conversion can't use up memory.
-          onLog: message => setLogs(previous => (previous + message + '\n').slice(-100_000)),
+          // Keep only the last 100,000 characters of the log, batched per frame so a long
+          // conversion can't use up memory or thrash React renders.
+          onLog: appendLog,
           onOutput: converted => {
             if (isActive()) {
               setConvertedOutput(converted);
@@ -210,6 +266,7 @@ export const useConversion = ({ ffmpegRef, getFFmpeg, terminateWorker }: UseConv
           },
         });
       } finally {
+        flushPendingLogs();
         // Cooperative cancel finished unwinding cleanly: keep the worker warm and cancel the kill timer.
         if (abortControllerRef.current === controller) {
           abortControllerRef.current = null;
@@ -221,11 +278,11 @@ export const useConversion = ({ ffmpegRef, getFFmpeg, terminateWorker }: UseConv
           isConvertingRef.current = false;
           setIsConverting(false);
           // If FFmpeg stopped responding, convertFile stopped its worker: start a fresh one next time.
-          if (!ffmpeg.loaded) ffmpegRef.current = null;
+          if (ffmpeg && !ffmpeg.loaded) ffmpegRef.current = null;
         }
       }
     })();
-  }, [clearCancelFallbackTimer, ffmpegRef, getFFmpeg, teardownConversion]);
+  }, [appendLog, cancelScheduledLogFlush, clearCancelFallbackTimer, ffmpegRef, flushPendingLogs, getFFmpeg, teardownConversion]);
 
   return {
     alert,

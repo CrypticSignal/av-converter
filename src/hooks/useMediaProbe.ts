@@ -2,42 +2,87 @@ import { useCallback, useRef, useState, type RefObject } from 'react';
 import type { FFmpeg } from '@ffmpeg/ffmpeg';
 import type { MediaInfoState } from '../components/converter/MediaInfoPanel';
 import type { IdrProbeState } from '../components/converter/MediaEditor';
-import { loadFFmpeg } from '../ffmpeg/convertFile';
+import { ABORT_GRACE_MS, loadFFmpeg } from '../ffmpeg/convertFile';
+import { supportsCooperativeAbort } from '../ffmpeg/ffmpegFs';
 import { decodeHeifToPng } from '../utils/heif';
 import { probeFile, probeKeyframes, type KeyframeProbeResult, type MediaInfo } from '../ffmpeg/probeFile';
 
 interface UseMediaProbeOptions {
   ffmpegRef: RefObject<FFmpeg | null>;
   getFFmpeg: () => FFmpeg;
+  terminateWorker?: () => void;
 }
 
 /**
  * Manages ffprobe metadata reading, lazy strict-IDR keyframe probing, and on-demand HEIC decoding,
  * with token-based staleness guards so slow probes from an earlier file never overwrite the current one.
  */
-export const useMediaProbe = ({ ffmpegRef, getFFmpeg }: UseMediaProbeOptions) => {
+export const useMediaProbe = ({ ffmpegRef, getFFmpeg, terminateWorker }: UseMediaProbeOptions) => {
   const [probeState, setProbeState] = useState<MediaInfoState | null>(null);
   const [idrProbeState, setIdrProbeState] = useState<IdrProbeState | null>(null);
 
   const fileProbeTokenRef = useRef<object | null>(null);
   const idrProbeTokenRef = useRef<object | null>(null);
+  const idrAbortControllerRef = useRef<AbortController | null>(null);
   const idrProbeJobRef = useRef<Promise<void> | null>(null);
   const probedDurationRef = useRef<number | undefined>(undefined);
 
   const resetProbe = useCallback(() => {
     fileProbeTokenRef.current = null;
     idrProbeTokenRef.current = null;
+    idrAbortControllerRef.current?.abort();
+    idrAbortControllerRef.current = null;
     idrProbeJobRef.current = null;
     probedDurationRef.current = undefined;
     setProbeState(null);
     setIdrProbeState(null);
   }, []);
 
-  /** Cancel a queued or in-flight IDR probe (e.g. unchecked while waiting, or starting conversion). */
+  /** Cancel a queued or in-flight IDR probe (e.g. unchecked while waiting, or switching modes). */
   const cancelIdrProbe = useCallback(() => {
     idrProbeTokenRef.current = null;
+    idrAbortControllerRef.current?.abort();
+    idrAbortControllerRef.current = null;
     setIdrProbeState(previous => (previous?.status === 'loading' ? null : previous));
   }, []);
+
+  /**
+   * Cancel any in-flight IDR probe and wait for it to unwind cooperatively (falling back to
+   * terminating the worker if it doesn't stop promptly or SharedArrayBuffer is unavailable).
+   */
+  const abortIdrProbe = useCallback(async () => {
+    idrProbeTokenRef.current = null;
+    const controller = idrAbortControllerRef.current;
+    const pendingJob = idrProbeJobRef.current;
+    idrAbortControllerRef.current = null;
+    idrProbeJobRef.current = null;
+    setIdrProbeState(previous => (previous?.status === 'loading' ? null : previous));
+    if (!controller && !pendingJob) return;
+
+    if (controller && supportsCooperativeAbort()) {
+      controller.abort();
+      if (pendingJob) {
+        let timedOut = false;
+        let timer: ReturnType<typeof setTimeout> | undefined;
+        await Promise.race([
+          pendingJob,
+          new Promise<void>(resolve => {
+            timer = setTimeout(() => { timedOut = true; resolve(); }, ABORT_GRACE_MS);
+          }),
+        ]);
+        clearTimeout(timer);
+        if (timedOut) terminateWorker?.();
+      }
+    } else if (pendingJob) {
+      terminateWorker?.();
+    }
+  }, [terminateWorker]);
+
+  /** Whether an IDR probe is currently running in the worker. */
+  const hasPendingIdrProbe = useCallback(
+    () => idrProbeJobRef.current !== null,
+    [],
+  );
 
   /** Wait for any actively running IDR probe to finish before starting another FFmpeg command. */
   const waitForIdrProbe = useCallback(async () => {
@@ -83,8 +128,11 @@ export const useMediaProbe = ({ ffmpegRef, getFFmpeg }: UseMediaProbeOptions) =>
     waitForPreview?: () => Promise<void>;
     onReady?: (result: KeyframeProbeResult) => void;
   }) => {
+    idrAbortControllerRef.current?.abort();
     const token = {};
     idrProbeTokenRef.current = token;
+    const controller = new AbortController();
+    idrAbortControllerRef.current = controller;
     const waitingForPreview = Boolean(options.waitForPreview);
     setIdrProbeState(
       waitingForPreview
@@ -94,14 +142,21 @@ export const useMediaProbe = ({ ffmpegRef, getFFmpeg }: UseMediaProbeOptions) =>
     void (async () => {
       if (options.waitForPreview) {
         await options.waitForPreview();
-        if (idrProbeTokenRef.current !== token) return;
+        if (idrProbeTokenRef.current !== token || controller.signal.aborted) return;
         setIdrProbeState({ status: 'loading', progress: { phase: 'packets' } });
       }
       const instance = getFFmpeg();
       const isActive = () => idrProbeTokenRef.current === token && ffmpegRef.current === instance;
-      const run = probeKeyframes(instance, options.file, options.codecHint, isActive, progress => {
-        if (isActive()) setIdrProbeState({ status: 'loading', progress });
-      }).then(
+      const run = probeKeyframes(
+        instance,
+        options.file,
+        options.codecHint,
+        isActive,
+        progress => {
+          if (isActive()) setIdrProbeState({ status: 'loading', progress });
+        },
+        controller.signal,
+      ).then(
         result => {
           if (!isActive()) return;
           setIdrProbeState({ status: 'ready', result });
@@ -111,6 +166,7 @@ export const useMediaProbe = ({ ffmpegRef, getFFmpeg }: UseMediaProbeOptions) =>
           if (isActive()) setIdrProbeState({ status: 'failed' });
         },
       ).finally(() => {
+        if (idrAbortControllerRef.current === controller) idrAbortControllerRef.current = null;
         if (idrProbeJobRef.current === run) idrProbeJobRef.current = null;
       });
       idrProbeJobRef.current = run;
@@ -139,6 +195,8 @@ export const useMediaProbe = ({ ffmpegRef, getFFmpeg }: UseMediaProbeOptions) =>
     probedDurationRef,
     resetProbe,
     cancelIdrProbe,
+    abortIdrProbe,
+    hasPendingIdrProbe,
     waitForIdrProbe,
     probeMediaFile,
     probeIdrKeyframes,

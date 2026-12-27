@@ -206,7 +206,7 @@ export const loadFFmpeg = (ffmpeg: FFmpeg, isActive = () => true): Promise<void>
  * it then keeps. Single-threaded cores start with far less memory (32 MB vs 1 GB) and have no
  * threads to hang or exhaust the thread pool.
  */
-const switchToSingleThread = (ffmpeg: FFmpeg, isActive: () => boolean) => {
+export const switchToSingleThread = (ffmpeg: FFmpeg, isActive: () => boolean) => {
   singleThreaded.add(ffmpeg);
   ffmpeg.terminate();
   loads.delete(ffmpeg);
@@ -474,8 +474,6 @@ const convertOnce = async (ffmpeg: FFmpeg, job: ConversionJob, onDisk: boolean, 
       fellBack = expectedThreads && !usesThreads(ffmpeg);
     }
     checkActive();
-    ffmpeg.on('log', handleLog);
-    ffmpeg.on('progress', handleProgress);
     filesTouched = true;
     // Never allow a failed execution to download a previous conversion's output.
     await ffmpeg.deleteFile(outputFilename).catch(() => {});
@@ -485,6 +483,10 @@ const convertOnce = async (ffmpeg: FFmpeg, job: ConversionJob, onDisk: boolean, 
     inputMounted = await mountInputFile(ffmpeg, INPUT_DIR, file);
     if (!inputMounted) throw new Error('Could not read the file.');
     checkActive();
+    // Attach log/progress listeners only after the mount finishes: worker messages are serialized,
+    // so any earlier probe or preview has already drained and can't leak logs into this conversion.
+    ffmpeg.on('log', handleLog);
+    ffmpeg.on('progress', handleProgress);
 
     const baseInfoAlert = withoutThreads ? 'Converting without multi-threading'
       : fellBack ? 'Converting. Multi-threaded FFmpeg failed to start in this browser, so this will be slower.'
