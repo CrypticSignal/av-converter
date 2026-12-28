@@ -21,20 +21,27 @@ const checkManualOutputFilename = (name: string, hasFormatOption: boolean) => {
 
 /**
  * Thread limits for encoding video with multi-threaded FFmpeg, to go right after the input.
- * Left alone, FFmpeg sizes its threads by the CPU's core count, which crashes or hangs the
- * multi-threaded core (https://github.com/ffmpegwasm/ffmpeg.wasm/issues/597):
- * - `-threads 4` limits the encoder. libx264 otherwise picks 1.5 threads per core, and from 6
- *   threads it also uses 2 lookahead threads, which crash the core with "function signature
- *   mismatch". With 16 threads it hangs instead.
- * - `-filter_threads` and `-filter_complex_threads` limit filters (e.g. scaling, or GIF's
- *   palette). With 16 filter threads FFmpeg hangs, even with the encoder limited. They're
- *   global options, so they apply wherever they are.
- * The decoder is left alone: 16 decoder threads caused no problems.
- * Firefox is left out.
+ *
+ * The multi-threaded core (ffmpeg.wasm 0.13) has a fixed pool of 64 workers and exposes up to
+ * `MT_MAX_THREADS` (10) logical cores to codecs (see `convertFile.ts`). Both old `-threads 4`
+ * bugs (the x264 lookahead signature mismatch and `-filter_threads 16` hang) are fixed in 0.13,
+ * so the encoder is left uncapped (`-threads` omitted) to use its native threading (e.g. 1.5x
+ * cores for libx264, up to 10-thread WPP pool for libx265, up to 10 for VP9/libaom).
+ *
+ * Only `-filter_threads 4` and `-filter_complex_threads 4` remain:
+ * - Uncapped filtergraphs and swscale multiply worker consumption across stages for negligible
+ *   speedup, exhausting the 64-worker pool at 10+ cores (causing libx265 to deadlock and
+ *   swscale to silently truncate GIF output).
+ * - In FFmpeg 9, omitting `-filter_threads` also lets explicit `-threads` (e.g. in manual mode)
+ *   propagate into filtergraphs.
+ * - Keeping filters at 4 caps worst-case peak usage to 49/64 at `MT_MAX_THREADS = 10` across all
+ *   browsers (including Firefox, which shares the same 64-worker pool in 0.13).
+ *
+ * See `scripts/thread-limits-results.md` for the full benchmark and stability matrix.
  */
 export const videoThreadArgs = (): string[] =>
-  canUseThreads() && !navigator.userAgent.toLowerCase().includes('firefox')
-    ? ['-threads', '4', '-filter_threads', '4', '-filter_complex_threads', '4']
+  canUseThreads()
+    ? ['-filter_threads', '4', '-filter_complex_threads', '4']
     : [];
 
 /** Build the arguments for manual mode, where the user types everything after `ffmpeg -i <input>`. */
@@ -42,8 +49,8 @@ export const manualCommandArgs = (inputFilename: string, command: string) => {
   const restOfArgs = parseArgs(command);
   if (restOfArgs.length === 0) throw new Error('Please enter the rest of the command.');
 
-  // Directly after the input, -threads is always an option of the first output,
-  // whatever the user's command ends with. The user's own thread options come later, so they win.
+  // Global filter thread options go right after the input; any user-supplied thread options
+  // come later in `restOfArgs`, so the user's own values win.
   const encodesVideo = restOfArgs.some(arg => ['-c:v', '-c:V', '-codec:v', '-vcodec'].includes(arg));
   const threads = encodesVideo ? videoThreadArgs() : [];
 

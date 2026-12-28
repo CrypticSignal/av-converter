@@ -1,7 +1,7 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { extractManualTail, manualCommandArgs, videoThreadArgs } from './manualCommand';
 
-const LIMITS = ['-threads', '4', '-filter_threads', '4', '-filter_complex_threads', '4'];
+const LIMITS = ['-filter_threads', '4', '-filter_complex_threads', '4'];
 
 beforeEach(() => {
   vi.stubGlobal('crossOriginIsolated', true);
@@ -10,15 +10,14 @@ beforeEach(() => {
 afterEach(() => vi.unstubAllGlobals());
 
 describe('videoThreadArgs', () => {
-  it('limits the encoder and filter threads with the multi-threaded core, but not the decoder', () => {
+  it('limits filter threads (leaving encoder and decoder uncapped) with the multi-threaded core, including in Firefox', () => {
+    expect(videoThreadArgs()).toEqual(LIMITS);
+    vi.stubGlobal('navigator', { userAgent: 'Mozilla/5.0 Firefox/133.0' });
     expect(videoThreadArgs()).toEqual(LIMITS);
   });
 
-  it('adds nothing without threads, or in Firefox', () => {
+  it('adds nothing without multi-threading', () => {
     vi.stubGlobal('crossOriginIsolated', false);
-    expect(videoThreadArgs()).toEqual([]);
-    vi.stubGlobal('crossOriginIsolated', true);
-    vi.stubGlobal('navigator', { userAgent: 'Mozilla/5.0 Firefox/133.0' });
     expect(videoThreadArgs()).toEqual([]);
   });
 });

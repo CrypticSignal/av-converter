@@ -28,15 +28,15 @@ class FakeFFmpeg {
   loaded = false;
   core?: Core;
   loads: Core[] = [];
-  loadedURLs: { coreURL: string; wasmURL: string }[] = [];
+  loadedURLs: { coreURL: string; wasmURL: string; threads?: number }[] = [];
   terminations = 0;
   constructor(private behaviour: {
     failToStart?: Core[];
     failFetchOnce?: boolean;
     exec?: (core: Core, options?: { signal?: AbortSignal }) => Promise<number>;
   } = {}) {}
-  load = async ({ coreURL, wasmURL }: { coreURL: string; wasmURL: string }) => {
-    this.loadedURLs.push({ coreURL, wasmURL });
+  load = async ({ coreURL, wasmURL, threads }: { coreURL: string; wasmURL: string; threads?: number }) => {
+    this.loadedURLs.push({ coreURL, wasmURL, threads });
     if (this.behaviour.failFetchOnce) {
       this.behaviour.failFetchOnce = false;
       throw new Error('Failed to fetch');
@@ -128,12 +128,14 @@ afterEach(() => {
 
 describe('loadFFmpeg', () => {
   it('uses the multi-threaded core directly via same-origin URLs on a cross-origin isolated page', async () => {
-    const { loadFFmpeg, usesThreads, canUseThreads, loadedCoreKind } = await importFresh();
+    const { loadFFmpeg, usesThreads, canUseThreads, loadedCoreKind, MT_MAX_THREADS } = await importFresh();
     const ffmpeg = new FakeFFmpeg();
     await loadFFmpeg(asFFmpeg(ffmpeg));
     expect(ffmpeg.loads).toEqual(['mt']);
     expect(ffmpeg.loadedURLs[0].coreURL).not.toMatch(/^blob:/);
     expect(ffmpeg.loadedURLs[0].wasmURL).not.toMatch(/^blob:/);
+    expect(ffmpeg.loadedURLs[0].threads).toBe(MT_MAX_THREADS);
+    expect(MT_MAX_THREADS).toBe(10);
     expect(usesThreads(asFFmpeg(ffmpeg))).toBe(true);
     expect(loadedCoreKind(asFFmpeg(ffmpeg))).toBe('mt');
     expect(canUseThreads()).toBe(true);
@@ -147,6 +149,7 @@ describe('loadFFmpeg', () => {
     await loadFFmpeg(asFFmpeg(ffmpeg));
     expect(canUseJspi()).toBe(true);
     expect(ffmpeg.loads).toEqual(['jspi']);
+    expect(ffmpeg.loadedURLs[0].threads).toBeUndefined();
     expect(usesThreads(asFFmpeg(ffmpeg))).toBe(false);
     expect(loadedCoreKind(asFFmpeg(ffmpeg))).toBe('jspi');
   });
@@ -157,6 +160,7 @@ describe('loadFFmpeg', () => {
     const ffmpeg = new FakeFFmpeg();
     await loadFFmpeg(asFFmpeg(ffmpeg));
     expect(ffmpeg.loads).toEqual(['st']);
+    expect(ffmpeg.loadedURLs[0].threads).toBeUndefined();
     expect(usesThreads(asFFmpeg(ffmpeg))).toBe(false);
     expect(loadedCoreKind(asFFmpeg(ffmpeg))).toBe('st');
   });
