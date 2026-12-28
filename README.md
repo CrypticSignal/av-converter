@@ -159,7 +159,7 @@ Lint the frontend with ESLint, including React's hooks rules, and type-check the
 yarn lint
 ```
 
-Five scripts in `scripts/` test or measure the converter in a real browser (Chromium, through Playwright). CI doesn't run them:
+Four scripts in `scripts/` test or measure the converter in a real browser (Chromium, through Playwright). CI doesn't run them:
 
 ```sh
 yarn build                        # needed by test-keep-video and measure-memory
@@ -168,9 +168,6 @@ npx playwright install chromium   # once
 # Tests "Keep the video" for every container and audio format that offers it.
 # Needs ffmpeg and ffprobe on your PATH.
 node scripts/test-keep-video.ts
-
-# Checks which video encoders hang on the multi-threaded core without -threads 4.
-node scripts/test-threads.ts path/to/video.mp4
 
 # Measures exact maximum working -threads, -filter_threads, load({ threads }),
 # SVT-AV1 lp, and multi-core performance on the vendored v0.13.0 MT core.
@@ -185,7 +182,7 @@ node scripts/test-target-size.ts
 node scripts/measure-memory.ts
 ```
 
-All five print one line per case and a summary. `test-keep-video` exits with 1 if any case fails; `--containers mp4,avi` and `--formats AAC,MP3` limit what it tests. `test-threads` also takes `--only libx264,gif`, `--rounds` and `--timeout`. `test-thread-limits` takes `--phases`, `--perf-rounds`, `--timeout` and `--json` (its full findings are in `scripts/thread-limits-results.md`). `test-target-size` takes `--json` to write results to a JSON file. `measure-memory` takes `--sizes 300,600` (in MiB), `--conversions wav,keep-video`, `--output disk,memory` and `--runs`. Each script's header comment lists all its options.
+All four print one line per case and a summary. `test-keep-video` exits with 1 if any case fails; `--containers mp4,avi` and `--formats AAC,MP3` limit what it tests. `test-thread-limits` takes `--phases`, `--perf-rounds`, `--timeout` and `--json` (its full findings are in `scripts/thread-limits-results.md`). `test-target-size` takes `--json` to write results to a JSON file. `measure-memory` takes `--sizes 300,600` (in MiB), `--conversions wav,keep-video`, `--output disk,memory` and `--runs`. Each script's header comment lists all its options.
 
 GitHub Actions runs the frontend build, linter (which also type-checks the scripts) and test suites on every push to master and on pull requests.
 
@@ -210,7 +207,6 @@ GitHub Actions runs the frontend build, linter (which also type-checks the scrip
 | `src/utils/` | General browser and file helpers (`filename`, `fileType`, `mimeType`, `heif`, `progress`, `unfinishedConversion`, `downloadFile`, `logVisit`). |
 | `src/pages/ConverterPage.tsx` | The converter page. |
 | `scripts/test-keep-video.ts` | Tests "Keep the video" for every container and audio format that offers it, in Chromium (see Tests). |
-| `scripts/test-threads.ts` | Legacy check for which video encoders needed `-threads 4` on older multi-threaded FFmpeg cores, in Chromium (see Tests). |
 | `scripts/test-thread-limits.ts` | Measures exact maximum working `-threads`, `-filter_threads`, `load({ threads })`, SVT-AV1 `lp`, and performance on the vendored `v0.13.0` MT core; findings in `scripts/thread-limits-results.md`. |
 | `scripts/test-target-size.ts` | Verifies constrained file-size encoding, CBR filler padding, native encoder defaults, and container muxing overhead against the vendored multi-threaded core (see Tests). |
 | `scripts/measure-memory.ts` | Measures the browser's memory use while converting large files, with the converted file on disk and in memory, in Chromium (see Tests). |
