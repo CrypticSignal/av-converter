@@ -88,15 +88,15 @@ Empirical stability, pthread-pool utilization, and performance evaluation of thi
 
 Tested on 1 s `1280×720` @ 30 fps H.264 + AAC (`clip720.mp4`), simulating a 32-core CPU (`fakeCores = 32`).
 
-| Encoder | Max `-threads` (`core=4`, NO `-filter_threads`) | Peak @ Max | Max `-threads` (`core=4` + `-filter[_complex]_threads 4`) | Peak @ Max | Max `-threads` (`core=32` + `-filter[_complex]_threads 4`) | Peak @ Max | Notes |
+| Encoder | Highest working `-threads` (`load({ threads: 4 })`, no `-filter_threads`) | Peak workers @ Max | Highest working `-threads` (`load({ threads: 4 })` + `-filter[_complex]_threads 4`) | Peak workers @ Max | Highest working `-threads` (`load({ threads: 32 })` + `-filter[_complex]_threads 4`) | Peak workers @ Max | Notes |
 | --- | ---: | ---: | ---: | ---: | ---: | ---: | --- |
 | `libx264` (`veryfast`) | **15** (fails at 16) | 62 / 64 | **39** (fails at 40) | 64 / 64 | **28** (fails at 29) | 64 / 64 | Omitting `-filter_threads` cuts ceiling from `39 → 15`. |
 | `libx264` (`medium`) | **16** (fails at 17) | 62 / 64 | **39** (fails at 40) | 64 / 64 | **29** (fails at 30) | 64 / 64 | `lookahead_threads` scales cleanly up to `5`. |
 | `libx264rgb` | **16** (fails at 17) | 62 / 64 | **≥ 40** | 62 / 64 | **31** (fails at 32) | 64 / 64 | No audio stream → 2–3 fewer pipeline threads. |
-| `libx265` (`veryfast`) | **16** (fails at 17) | 63 / 64 | **16** (fails at 17) | 39 / 64 | **none (HANGS at 4!)** | 64 / 64 | `-threads` only sets `frame-threads` (x265 hard max `16`); WPP pool uses `core` count (`32` deadlocks!). |
-| `libx265` (`medium`) | **16** (fails at 17) | 63 / 64 | **16** (fails at 17) | 39 / 64 | **none (HANGS at 4!)** | 64 / 64 | Same x265 WPP pool deadlock when `core=32`. |
+| `libx265` (`veryfast`) | **16** (fails at 17) | 63 / 64 | **16** (fails at 17) | 39 / 64 | **none (HANGS at 4!)** | 64 / 64 | `-threads` only sets `frame-threads` (x265 hard max `16`); WPP pool uses `load({ threads })` (`32` deadlocks!). |
+| `libx265` (`medium`) | **16** (fails at 17) | 63 / 64 | **16** (fails at 17) | 39 / 64 | **none (HANGS at 4!)** | 64 / 64 | Same x265 WPP pool deadlock when `load({ threads: 32 })`. |
 | `libvpx-vp9` | **26** (fails at 27) | 63 / 64 | **≥ 40** | 55 / 64 | **≥ 32** | 58 / 64 | With `-row-mt 1`. |
-| `libvpx` (VP8) | **24** (fails at 25) | 63 / 64 | **≥ 40** | 23 / 64 | **≥ 32** | 50 / 64 | At `core=32`, `-threads >= 12` degraded speed 4× (`2.94 s → 12.94 s`) and bloated size `+16%`. |
+| `libvpx` (VP8) | **24** (fails at 25) | 63 / 64 | **≥ 40** | 23 / 64 | **≥ 32** | 50 / 64 | At `load({ threads: 32 })`, `-threads >= 12` degraded speed 4× (`2.94 s → 12.94 s`) and bloated size `+16%`. |
 | `libaom-av1` | **18** (fails at 19) | 64 / 64 | **≥ 40** | 58 / 64 | **≥ 32** | 61 / 64 | Realtime mode (`-usage realtime -cpu-used 8 -row-mt 1`). |
 | `mpeg4` | **18** (fails at 19) | 64 / 64 | **≥ 40** | 58 / 64 | **≥ 32** | 61 / 64 | — |
 | `libtheora` | **26** (fails at 27) | 63 / 64 | **≥ 40** | 19 / 64 | **≥ 4** | 30 / 64 | Single-threaded encoder; still failed at `27` without `-filter_threads 4` because filtergraphs inherited `-threads`! |
@@ -109,9 +109,9 @@ Tested on 1 s `1280×720` @ 30 fps H.264 + AAC (`clip720.mp4`), simulating a 32-
 
 ### Phase 2: Exact Maximum Working `-filter_threads` / `-filter_complex_threads <F>`
 
-Tested across 6 filter-heavy pipelines (720p, 1080p, and AV1 `dav1d` inputs), simulating a 32-core CPU (`fakeCores = 32`).
+Tested across 6 filter-heavy pipelines (720p, 1080p, and AV1 `dav1d` inputs), simulating a 32-core CPU (`fakeCores = 32`). Numbers in the middle three columns are the highest working value of `-filter_threads` / `-filter_complex_threads` (with peak concurrent workers in parentheses).
 
-| Pipeline | `core=4`, `-threads 4`, varying `-filter[_complex]_threads F` | `core=32`, `-threads 4`, varying `-filter[_complex]_threads F` | Joint: `core=4`, BOTH `-threads K` & `-filter[_complex]_threads K` | Failure Mode at `Max + 1` |
+| Pipeline | Max `F` (`load({ threads: 4 })`, `-threads 4`) | Max `F` (`load({ threads: 32 })`, `-threads 4`) | Joint: Max `K` (`load({ threads: 4 })`, `-threads K` & `-filter[_complex]_threads K`) | Failure Mode at `Max + 1` |
 | --- | ---: | ---: | ---: | --- |
 | `gif-palette-720p` (`fps,scale,split,palettegen,paletteuse`) | **28** (`64/64`) | **22** (`63/64`) | **28** (`64/64`) | **`29`: silent truncation (`corrupted`, exit 0, 14 EAGAIN!)** |
 | `av1in-gif-palette` (`dav1d` → GIF palette) | **28** (`63/64`) | **14** (`63/64`) | — | Pool exhausted (`EAGAIN`, failed) |
@@ -122,11 +122,11 @@ Tested across 6 filter-heavy pipelines (720p, 1080p, and AV1 `dav1d` inputs), si
 
 ---
 
-### Phase 3 vs Phase 4 (Hybrid): `load({ threads: N })` Alone vs Filter-Only Cap (`-filter[_complex]_threads 4`)
+### Phase 3 vs Phase 4 (Filter-Capped): `load({ threads: N })` With No CLI Flags vs With `-filter[_complex]_threads 4`
 
-Simulating a 32-core CPU (`fakeCores = 32`), with **no `-threads` flag on the encoder**.
+Simulating a 32-core CPU (`fakeCores = 32`), with **no `-threads` flag on the encoder**. **"No CLI flags"** means only `load({ threads: N })` is set; **"filter-capped"** means `load({ threads: N })` plus `-filter_threads 4 -filter_complex_threads 4`; **"peak workers"** is the highest number of concurrent pthread workers held out of the 64-worker pool during the run.
 
-| Workload | `load({ threads: N })` ALONE — Max `N` | Peak @ `N=8` (alone) | Failure @ `Max + 1` (alone) | `load({ threads: N })` + **ONLY `-filter[_complex]_threads 4`** — Max `N` | Peak @ `N=8` (hybrid) | Peak @ `N=10` (hybrid) | Peak @ `N=12` (hybrid) | Peak @ `N=16` (hybrid) |
+| Workload | No CLI flags — Max `N` | Peak workers @ `N=8` (no CLI flags) | Failure @ `Max + 1` (no CLI flags) | Filter-capped — Max `N` | Peak workers @ `N=8` (filter-capped) | Peak workers @ `N=10` (filter-capped) | Peak workers @ `N=12` (filter-capped) | Peak workers @ `N=16` (filter-capped) |
 | --- | ---: | ---: | --- | ---: | ---: | ---: | ---: | ---: |
 | `libx264` (`veryfast`) | **11** (`64/64`) | 50 / 64 | `12`: EAGAIN | **≥ 16** | 40 / 64 | 46 / 64 | 51 / 64 | 58 / 64 |
 | `libx264` (`medium`) | **11** (`61/64`) | 48 / 64 | `12`: EAGAIN | **≥ 16** | 38 / 64 | 43 / 64 | 49 / 64 | 56 / 64 |
@@ -153,7 +153,7 @@ Simulating a 32-core CPU (`fakeCores = 32`), with **no `-threads` flag on the en
 
 Tested on `clip720.mp4` (`libsvtav1 -crf 35 -preset 10`, simulated 16 cores) at both `load({ threads: 4 })` and `load({ threads: 8 })`.
 
-| `lp` | `core=4` Outcome | `core=4` Peak | `core=8` Outcome | `core=8` Peak | Notes |
+| `lp` | `load({ threads: 4 })` Outcome | Peak workers | `load({ threads: 8 })` Outcome | Peak workers | Notes |
 | --- | --- | ---: | --- | ---: | --- |
 | **`lp=1`** | **ok** (`10.14 s`) | **37 / 64** | **ok** (`10.16 s`) | **49 / 64** | Only working value. |
 | `lp=2` | failed (`0.10 s`) | 64 / 64 | failed (`0.11 s`) | 64 / 64 | Immediately exhausts 64-worker pool (`EAGAIN`). |
