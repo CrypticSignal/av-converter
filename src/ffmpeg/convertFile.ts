@@ -138,6 +138,19 @@ class CoreStartError extends Error {
 const isFetchError = (error: unknown): boolean =>
   FETCH_FAILURE.test(error instanceof Error ? error.message : String(error));
 
+/**
+ * Maximum logical CPU cores exposed to the multi-threaded FFmpeg core via
+ * `ffmpeg.load({ threads })` (effective count is `min(navigator.hardwareConcurrency, this)`).
+ *
+ * Upstream `ffmpeg.wasm` 0.13 defaults this to 4 to keep arbitrary commands inside its fixed
+ * 64-worker pool. With filter threads capped at 4 (see `videoThreadArgs` in `manualCommand.ts`),
+ * raising the core cap to 10 unlocks up to 2.5x more encoder parallelism on multi-core devices
+ * (e.g. up to 15 threads for libx264, 10-thread WPP pool for libx265, and 10 for VP9/libaom)
+ * while keeping worst-case peak pool usage at 49/64 (15 spare workers for multi-track audio and
+ * manual commands; see `scripts/thread-limits-results.md`).
+ */
+export const MT_MAX_THREADS = 10;
+
 /** Start a same-origin core directly so WebAssembly.instantiateStreaming and browser code caching work. */
 const loadCore = async (ffmpeg: FFmpeg, kind: CoreKind, isActive: () => boolean) => {
   if (!isActive()) throw new Error('Page unmounted');
@@ -147,6 +160,7 @@ const loadCore = async (ffmpeg: FFmpeg, kind: CoreKind, isActive: () => boolean)
       classWorkerURL: ffmpegWorkerURL,
       coreURL: resolveAssetURL(coreURL),
       wasmURL: resolveAssetURL(wasmURL),
+      ...(kind === 'mt' ? { threads: MT_MAX_THREADS } : {}),
     });
   } catch (error) {
     if (isFetchError(error)) throw error;
