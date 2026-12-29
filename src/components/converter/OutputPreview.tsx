@@ -4,21 +4,13 @@ import { previewKindFor } from '../../utils/mimeType';
 import { formatBytes } from '../../utils/progress';
 import Button, { BUTTON_CLASSES } from '../ui/Button';
 import SettingNote from '../ui/SettingNote';
+import { formatSizeDelta } from './formatSizeDelta';
 
 interface OutputPreviewProps {
   output: ConvertedFile;
   onUseAsInput: (output: ConvertedFile) => void;
   onClear: () => void;
 }
-
-/** Format the percentage change from input to output size, e.g. "-76%" or "+12%". */
-const formatSizeDelta = (inputSize: number, outputSize: number): { label: string; className: string } | null => {
-  if (inputSize <= 0) return null;
-  const percent = Math.round(((outputSize - inputSize) / inputSize) * 100);
-  if (percent < 0) return { label: `${percent}%`, className: 'bg-accent/12 text-accent-bright border-accent-bright/40' };
-  if (percent > 0) return { label: `+${percent}%`, className: 'bg-amber-500/12 text-amber-300 border-amber-400/25' };
-  return { label: '0%', className: 'bg-surface-elevated text-fg-secondary border-edge-hover' };
-};
 
 /**
  * Displays the completed conversion: before/after size comparison, an inline browser preview

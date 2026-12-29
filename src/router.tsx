@@ -1,8 +1,16 @@
+import { lazy, Suspense } from 'react';
 import { createBrowserRouter } from 'react-router-dom';
 import RootLayout from './components/RootLayout';
 import { NotFoundPage, RouteErrorPage } from './components/RouteErrorPage';
 import ConverterPage from './pages/ConverterPage';
-import DownloadPage from './pages/DownloadPage';
+
+const DownloadPage = lazy(() => import('./pages/DownloadPage'));
+
+const RouteLoadingFallback = () => (
+  <div className="mx-auto max-w-xl py-12 text-center text-xs text-fg-secondary">
+    Loading…
+  </div>
+);
 
 const router = createBrowserRouter([
   {
@@ -10,7 +18,14 @@ const router = createBrowserRouter([
     element: <RootLayout />,
     errorElement: <RouteErrorPage />,
     children: [
-      { path: 'download', element: <DownloadPage /> },
+      {
+        path: 'download',
+        element: (
+          <Suspense fallback={<RouteLoadingFallback />}>
+            <DownloadPage />
+          </Suspense>
+        ),
+      },
       {
         index: true,
         element: <ConverterPage />,

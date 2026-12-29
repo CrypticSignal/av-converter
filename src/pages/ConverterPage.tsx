@@ -6,7 +6,7 @@
  * The formats and their settings are defined in src/config/formats.tsx; this page composes the
  * converter steps and coordinates file probing, previewing, and conversion via focused hooks.
  */
-import React, { useState, useRef, useEffect, useCallback, useMemo } from 'react';
+import React, { lazy, Suspense, useState, useRef, useEffect, useCallback, useMemo } from 'react';
 import type { ConvertedFile } from '../ffmpeg/convertFile';
 import OperationStatus from '../components/OperationStatus';
 import { formatBytes, formatDecimalBytes } from '../utils/progress';
@@ -46,13 +46,15 @@ import Button from '../components/ui/Button';
 import ChoiceGroup from '../components/ui/ChoiceGroup';
 import DownmixControl from '../components/converter/DownmixControl';
 import FileInput from '../components/converter/FileInput';
-import MediaEditor from '../components/converter/MediaEditor';
+import type { ElementMediaMeta } from '../components/converter/MediaEditor';
 import SelectField from '../components/ui/SelectField';
 import TextField from '../components/ui/TextField';
 import YesNoRadio from '../components/ui/YesNoRadio';
 // Images
 import ffmpegLogo from '../images/ffmpeg-25.png';
 import webAssemblyLogo from '../images/webassembly-25.png';
+
+const MediaEditor = lazy(() => import('../components/converter/MediaEditor'));
 
 /**
  * The device's RAM in GB, roughly: browsers round it to a power of two and cap it.
@@ -116,6 +118,8 @@ const ConverterPage = (): React.JSX.Element => {
   const [crop, setCrop] = useState<CropRect | null>(null);
   const [rotate, setRotate] = useState(0);
   const [frameTime, setFrameTime] = useState(0);
+  // Fallback duration/dimensions read by the browser's preview element when ffprobe fails or hasn't finished.
+  const [elementMediaMeta, setElementMediaMeta] = useState<ElementMediaMeta>({});
 
   // Manual mode: the user types everything after `ffmpeg -i <input>` themselves.
   const [manualCommandInput, setManualCommandInput] = useState('');
@@ -137,6 +141,7 @@ const ConverterPage = (): React.JSX.Element => {
     convertedOutput,
     clearConvertedOutput,
     cancelConversion,
+    flushPendingCancel,
     startConversion,
     teardownConversion,
     discardChainedInput,
@@ -242,8 +247,10 @@ const ConverterPage = (): React.JSX.Element => {
     isVideoOutput && !isVideoInput ? undefined : inputFile?.name,
   );
 
-  // Warn when keeping video on a file larger than both disk quota and ~1/4 of device RAM.
-  const isLargeForDeviceMemory = !isManualMode && isAudioOutput && inputFile !== undefined && keepsVideo
+  // Warn when writing a full video output (Audio + Keep video, or Video mode) on a file larger
+  // than both disk quota and ~1/4 of device RAM.
+  const isLargeForDeviceMemory = !isManualMode && inputFile !== undefined
+    && ((isAudioOutput && keepsVideo) || isVideoOutput)
     && inputFile.size > availableDiskSpaceBytes
     && deviceMemoryGB !== undefined && inputFile.size > deviceMemoryGB * 1024 ** 3 / 4;
 
@@ -308,9 +315,28 @@ const ConverterPage = (): React.JSX.Element => {
   const selectedAudioBitrate = useMemo(() => sumStreamBitrates(selectedAudioStreams), [selectedAudioStreams]);
   const inputAudioBitrate = useMemo(() => sumStreamBitrates(audioStreams), [audioStreams]);
   const outputAudioTracks = selectedAudioStreams.length > 0 ? selectedAudioStreams.length : 1;
+  const effectiveDuration = mediaInfo?.duration ?? elementMediaMeta.duration;
+  const effectiveWidth = videoStream?.width ?? elementMediaMeta.width;
+  const effectiveHeight = videoStream?.height ?? elementMediaMeta.height;
   const activeClipDuration = effectiveTrim
     ? Math.max(0.1, effectiveTrim.end - effectiveTrim.start)
-    : mediaInfo?.duration;
+    : effectiveDuration;
+
+  const handleElementMediaMeta = useCallback((meta: ElementMediaMeta) => {
+    setElementMediaMeta(previous => {
+      const nextDuration = meta.duration ?? previous.duration;
+      const nextWidth = meta.width ?? previous.width;
+      const nextHeight = meta.height ?? previous.height;
+      if (
+        nextDuration === previous.duration
+        && nextWidth === previous.width
+        && nextHeight === previous.height
+      ) {
+        return previous;
+      }
+      return { duration: nextDuration, width: nextWidth, height: nextHeight };
+    });
+  }, []);
 
   /** Shared argument builder used by both the live command preview and actual conversion. */
   const buildArgsForFile = useCallback((targetFile: File, targetOutputName: string) =>
@@ -328,10 +354,10 @@ const ConverterPage = (): React.JSX.Element => {
       edits: {
         crop: effectiveCrop,
         rotate: effectiveRotate,
-        width: videoStream?.width,
-        height: videoStream?.height,
+        width: effectiveWidth,
+        height: effectiveHeight,
         fps: videoStream?.fps,
-        duration: mediaInfo?.duration,
+        duration: effectiveDuration,
         hasAudioStream: hasProbedAudioStream,
         audioBitrate: selectedAudioBitrate,
         outputAudioTracks,
@@ -346,10 +372,10 @@ const ConverterPage = (): React.JSX.Element => {
     effectiveTrim,
     effectiveCrop,
     effectiveRotate,
-    videoStream?.width,
-    videoStream?.height,
+    effectiveWidth,
+    effectiveHeight,
     videoStream?.fps,
-    mediaInfo?.duration,
+    effectiveDuration,
     hasProbedAudioStream,
     selectedAudioBitrate,
     outputAudioTracks,
@@ -384,9 +410,9 @@ const ConverterPage = (): React.JSX.Element => {
         audioBitrate: selectedAudioBitrate,
         inputAudioBitrate,
         outputAudioTracks,
-        duration: mediaInfo?.duration,
-        width: videoStream?.width,
-        height: videoStream?.height,
+        duration: effectiveDuration,
+        width: effectiveWidth,
+        height: effectiveHeight,
         fps: videoStream?.fps,
         trim: hasEditorStep && !isImageOutput ? (effectiveTrim ?? null) : null,
         crop: effectiveCrop,
@@ -404,9 +430,9 @@ const ConverterPage = (): React.JSX.Element => {
     selectedAudioBitrate,
     inputAudioBitrate,
     outputAudioTracks,
-    mediaInfo?.duration,
-    videoStream?.width,
-    videoStream?.height,
+    effectiveDuration,
+    effectiveWidth,
+    effectiveHeight,
     videoStream?.fps,
     hasEditorStep,
     isImageOutput,
@@ -434,6 +460,17 @@ const ConverterPage = (): React.JSX.Element => {
     setManualCommandInput(extractManualTail(commandPreview.args, inputFile.name));
     isManualModeRef.current = true;
     setIsManualMode(true);
+    if (commandPreview.multiPass?.kind === 'two-pass') {
+      setAlert({
+        severity: 'info',
+        message: 'Manual mode runs a single FFmpeg command, so 2-pass flags were removed (converted to single-pass ABR).',
+      });
+    } else if (commandPreview.multiPass?.kind === 'crf-then-two-pass') {
+      setAlert({
+        severity: 'info',
+        message: 'Manual mode runs a single FFmpeg command, so the CRF pass command was loaded.',
+      });
+    }
     if (idrProbeState?.status === 'loading') cancelIdrProbe();
     if (isPreviewRunning()) void abortPreview({ status: 'cancelled' });
   };
@@ -486,8 +523,11 @@ const ConverterPage = (): React.JSX.Element => {
 
   /** Select a browser-readable `selectedFile` as the active input and start probing it. */
   const activateInputFile = (selectedFile: File | undefined) => {
-    resetProbe();
-    resetPreview();
+    // If a recently cancelled conversion still has a fallback kill timer, replace its worker now
+    // so that timer cannot terminate the new file's probe.
+    flushPendingCancel();
+    const pendingIdrAbort = resetProbe();
+    const pendingPreviewAbort = resetPreview();
     useIdrFramesRef.current = false;
     isEditorVisibleRef.current = false;
     setAudioCodec('MP3');
@@ -500,6 +540,7 @@ const ConverterPage = (): React.JSX.Element => {
     setCrop(null);
     setRotate(0);
     setFrameTime(0);
+    setElementMediaMeta({});
     setInputFile(selectedFile);
     if (!selectedFile) {
       setOutputName('');
@@ -508,6 +549,12 @@ const ConverterPage = (): React.JSX.Element => {
     setAlert(null);
     setOutputName(withoutExtension(selectedFile.name));
     probeMediaFile(selectedFile, {
+      beforeStart: pendingPreviewAbort || pendingIdrAbort
+        ? async () => {
+            await pendingPreviewAbort;
+            await pendingIdrAbort;
+          }
+        : undefined,
       onReady: info => handleFileProbeSucceeded(selectedFile, info),
       onFailed: () => handleFileProbeFailed(selectedFile),
     });
@@ -786,34 +833,43 @@ const ConverterPage = (): React.JSX.Element => {
 
                     {isEditorVisible && (
                       <div className={`${!isFrameCaptureMode ? 'border-t border-edge-subtle' : ''} p-3.5`}>
-                        <MediaEditor
-                          file={inputFile}
-                          mediaKind={editorMediaKind}
-                          trim={trim}
-                          onChange={setTrim}
-                          allowIdrMode={canUseIdrMode}
-                          useIdrFrames={useIdrFrames}
-                          onUseIdrFramesChange={handleIdrFramesToggle}
-                          idrProbeState={idrProbeState}
-                          frameCaptureMode={isFrameCaptureMode}
-                          frameTime={frameTime}
-                          onFrameTimeChange={setFrameTime}
-                          duration={mediaInfo?.duration}
-                          width={videoStream?.width}
-                          height={videoStream?.height}
-                          fps={videoStream?.fps}
-                          probeFailed={probeState?.status === 'failed' || (probeState?.status === 'ready' && !probeState.info.duration)}
-                          allowTransform={canTransformMedia}
-                          crop={crop}
-                          onCropChange={setCrop}
-                          rotate={rotate}
-                          onRotateChange={setRotate}
-                          fallbackPreview={fallbackPreview}
-                          onNativePreviewError={() => handleNativePreviewError(inputFile, probeState, mediaInfo)}
-                          onFallbackPreviewError={() => handleFallbackPreviewError(inputFile, mediaInfo)}
-                          onGeneratePreview={() => { if (inputFile && !isConvertingRef.current) startFallbackPreview(inputFile, mediaInfo); }}
-                          onCancelPreview={() => { void abortPreview({ status: 'cancelled' }); }}
-                        />
+                        <Suspense
+                          fallback={
+                            <div className="py-6 text-center text-xs text-fg-secondary">
+                              Loading editor…
+                            </div>
+                          }
+                        >
+                          <MediaEditor
+                            file={inputFile}
+                            mediaKind={editorMediaKind}
+                            trim={trim}
+                            onChange={setTrim}
+                            allowIdrMode={canUseIdrMode}
+                            useIdrFrames={useIdrFrames}
+                            onUseIdrFramesChange={handleIdrFramesToggle}
+                            idrProbeState={idrProbeState}
+                            frameCaptureMode={isFrameCaptureMode}
+                            frameTime={frameTime}
+                            onFrameTimeChange={setFrameTime}
+                            duration={mediaInfo?.duration}
+                            width={videoStream?.width}
+                            height={videoStream?.height}
+                            fps={videoStream?.fps}
+                            onMediaMeta={handleElementMediaMeta}
+                            probeFailed={probeState?.status === 'failed' || (probeState?.status === 'ready' && !probeState.info.duration)}
+                            allowTransform={canTransformMedia}
+                            crop={crop}
+                            onCropChange={setCrop}
+                            rotate={rotate}
+                            onRotateChange={setRotate}
+                            fallbackPreview={fallbackPreview}
+                            onNativePreviewError={() => handleNativePreviewError(inputFile, probeState, mediaInfo)}
+                            onFallbackPreviewError={() => handleFallbackPreviewError(inputFile, mediaInfo)}
+                            onGeneratePreview={() => { if (inputFile && !isConvertingRef.current) startFallbackPreview(inputFile, mediaInfo); }}
+                            onCancelPreview={() => { void abortPreview({ status: 'cancelled' }); }}
+                          />
+                        </Suspense>
                       </div>
                     )}
                   </div>
@@ -832,7 +888,7 @@ const ConverterPage = (): React.JSX.Element => {
                       audioTrackPicker={audioTrackPicker}
                       clipDuration={activeClipDuration}
                       probedFps={videoStream?.fps}
-                      probedHeight={videoStream?.height}
+                      probedHeight={effectiveHeight}
                       hasAudioStream={hasProbedAudioStream}
                       audioBitrate={selectedAudioBitrate}
                       outputAudioTracks={outputAudioTracks}
@@ -906,8 +962,10 @@ const ConverterPage = (): React.JSX.Element => {
 
         {isLargeForDeviceMemory && !isConverting && (
           <Alert severity="warning" className="mt-4">
-            This file is large for this device&apos;s memory (about {deviceMemoryGB} GB). Keeping the video
-            makes the converted file about as large, and the browser may run out of memory while saving it.
+            This file is large for this device&apos;s memory (about {deviceMemoryGB} GB).{' '}
+            {isVideoOutput
+              ? 'Converting a large video without enough browser disk storage may cause the browser to run out of memory while saving it.'
+              : 'Keeping the video makes the converted file about as large, and the browser may run out of memory while saving it.'}{' '}
             Closing other tabs can help.
           </Alert>
         )}

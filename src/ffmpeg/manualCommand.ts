@@ -61,13 +61,16 @@ export const manualCommandArgs = (inputFilename: string, command: string) => {
 };
 
 const AUTO_THREAD_FLAGS = new Set(['-threads', '-filter_threads', '-filter_complex_threads']);
+const TWO_PASS_FLAGS = new Set(['-pass', '-passlogfile']);
 
 /**
  * Turn full generated `ffmpegArgs` (from UI settings) into the tail string that goes after
  * `ffmpeg -i <input>` in manual mode, so the user can click "Edit in manual mode" and tweak it.
  *
  * Strips automatically injected thread-cap flags (manualCommandArgs re-adds them when encoding
- * video) and moves any pre-input `-ss <time>` after `-i <input>` so it fits in the tail input.
+ * video), strips 2-pass-only flags (manual mode executes a single command, so 2-Pass ABR becomes
+ * a runnable single-pass ABR command), and moves any pre-input `-ss <time>` after `-i <input>`
+ * so it fits in the tail input.
  */
 export const extractManualTail = (ffmpegArgs: string[], inputFilename: string): string => {
   const inputIdx = ffmpegArgs.findIndex((arg, i) => arg === '-i' && ffmpegArgs[i + 1] === inputFilename);
@@ -85,16 +88,29 @@ export const extractManualTail = (ffmpegArgs: string[], inputFilename: string): 
     }
   }
 
-  // Strip the automatically injected leading videoThreadArgs so manual mode stays tidy.
+  // Strip the automatically injected leading videoThreadArgs and any 2-pass-only flags so manual mode stays runnable.
   const cleaned: string[] = [];
   let skippingLeadingThreads = true;
   for (let i = 0; i < postInput.length; i++) {
-    if (skippingLeadingThreads && AUTO_THREAD_FLAGS.has(postInput[i]) && i + 1 < postInput.length) {
+    const arg = postInput[i];
+    if (skippingLeadingThreads && AUTO_THREAD_FLAGS.has(arg) && i + 1 < postInput.length) {
       i++;
       continue;
     }
     skippingLeadingThreads = false;
-    cleaned.push(postInput[i]);
+    if (TWO_PASS_FLAGS.has(arg) && i + 1 < postInput.length) {
+      i++;
+      continue;
+    }
+    if (arg === '-x265-params' && i + 1 < postInput.length) {
+      const kept = postInput[i + 1]
+        .split(':')
+        .filter(entry => entry && !/^(pass|stats)=/i.test(entry));
+      if (kept.length > 0) cleaned.push('-x265-params', kept.join(':'));
+      i++;
+      continue;
+    }
+    cleaned.push(arg);
   }
 
   return formatCommand([...carried, ...cleaned]);

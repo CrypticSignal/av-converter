@@ -25,11 +25,12 @@ export default function OperationStatus({ progress, busy, logs, suppressLive = f
     if (el && isLogsOpen) el.scrollTop = el.scrollHeight;
   }, [logs, isLogsOpen]);
 
+  const stageLower = progress.stage.toLowerCase();
   const statusDotClass = busy
     ? 'bg-accent-bright animate-pulse'
-    : progress.stage.toLowerCase().includes('fail')
+    : stageLower.includes('fail')
       ? 'bg-red-400'
-      : progress.stage.toLowerCase().includes('done') || progress.stage.toLowerCase().includes('ready to download')
+      : stageLower.includes('complete') || stageLower.includes('done') || stageLower.includes('ready to download')
         ? 'bg-accent-bright'
         : 'bg-fg-muted';
 

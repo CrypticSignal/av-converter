@@ -48,6 +48,7 @@ export const useFallbackVideoPreview = ({
   const activePreviewTokenRef = useRef<object | null>(null);
   const previewAbortControllerRef = useRef<AbortController | null>(null);
   const previewJobRef = useRef<Promise<void> | null>(null);
+  const previewJobInstanceRef = useRef<FFmpeg | null>(null);
 
   // Release any generated preview URL and OPFS folder when replaced or unmounted.
   useEffect(() => () => {
@@ -65,10 +66,16 @@ export const useFallbackVideoPreview = ({
     activePreviewTokenRef.current = null;
     const controller = previewAbortControllerRef.current;
     const pendingJob = previewJobRef.current;
+    const jobInstance = previewJobInstanceRef.current;
     previewAbortControllerRef.current = null;
     previewJobRef.current = null;
+    previewJobInstanceRef.current = null;
     setFallbackPreview(nextState);
     if (!controller && !pendingJob) return;
+
+    const terminateIfSameWorker = () => {
+      if (!jobInstance || ffmpegRef.current === jobInstance) terminateWorker();
+    };
 
     if (controller && supportsCooperativeAbort()) {
       controller.abort();
@@ -82,12 +89,12 @@ export const useFallbackVideoPreview = ({
           }),
         ]);
         clearTimeout(timer);
-        if (timedOut) terminateWorker();
+        if (timedOut) terminateIfSameWorker();
       }
     } else if (pendingJob) {
-      terminateWorker();
+      terminateIfSameWorker();
     }
-  }, [terminateWorker]);
+  }, [ffmpegRef, terminateWorker]);
 
   /** Immediately clear preview tracking during a full worker teardown. */
   const teardownPreview = useCallback(() => {
@@ -95,6 +102,7 @@ export const useFallbackVideoPreview = ({
     previewAbortControllerRef.current?.abort();
     previewAbortControllerRef.current = null;
     previewJobRef.current = null;
+    previewJobInstanceRef.current = null;
   }, []);
 
   /** Generate a browser-playable MP4 preview (with audio) for a video the browser can't decode natively. */
@@ -119,6 +127,7 @@ export const useFallbackVideoPreview = ({
         if (activePreviewTokenRef.current !== token || controller.signal.aborted || isConvertingRef.current) return;
       }
       const instance = getFFmpeg();
+      previewJobInstanceRef.current = instance;
       const isActive = () =>
         activePreviewTokenRef.current === token && ffmpegRef.current === instance && !isConvertingRef.current;
       try {
@@ -154,6 +163,7 @@ export const useFallbackVideoPreview = ({
       if (activePreviewTokenRef.current === token) {
         previewAbortControllerRef.current = null;
         previewJobRef.current = null;
+        previewJobInstanceRef.current = null;
       }
     });
     previewJobRef.current = run;
@@ -169,10 +179,18 @@ export const useFallbackVideoPreview = ({
     }
   }, [isConvertingRef, isManualModeRef, isEditorVisibleRef, startFallbackPreview]);
 
-  const resetPreview = useCallback(() => {
+  /**
+   * Reset preview state for a new/cleared file. Returns a promise when an in-flight preview needs
+   * to finish unwinding (or terminate its worker) before the next FFmpeg command uses the worker.
+   */
+  const resetPreview = useCallback((): Promise<void> | undefined => {
     nativeVideoFailedRef.current = false;
-    void abortPreview(null);
     setPreviewAsset(null);
+    const hasPendingJob = previewAbortControllerRef.current !== null || previewJobRef.current !== null;
+    if (hasPendingJob) return abortPreview(null);
+    activePreviewTokenRef.current = null;
+    setFallbackPreview(null);
+    return undefined;
   }, [abortPreview]);
 
   const isPreviewRunning = useCallback(

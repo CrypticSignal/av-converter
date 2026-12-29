@@ -8,6 +8,7 @@ import { discardOutput } from '../ffmpeg/outputStorage';
 import { formatCommand } from '../ffmpeg/parseArgs';
 import type { OperationProgress } from '../utils/progress';
 import { markConversionEnded, markConversionStarted, takeUnfinishedConversion } from '../utils/unfinishedConversion';
+import { useBatchedLogs } from './useBatchedLogs';
 
 /** Format a single-pass or multi-pass conversion plan as a displayable shell command string. */
 export const formatConversionCommand = (ffmpegArgs: string[], multiPass?: MultiPassPlan): string => {
@@ -55,7 +56,7 @@ export const useConversion = ({ ffmpegRef, getFFmpeg, terminateWorker }: UseConv
   const [runningCommand, setRunningCommand] = useState('');
   const [isConverting, setIsConverting] = useState(false);
   const [progress, setProgress] = useState<OperationProgress>({ stage: 'Ready' });
-  const [logs, setLogs] = useState('');
+  const { logs, appendLog, flushPendingLogs, clearLogs, dropPendingLogs } = useBatchedLogs();
   const [convertedOutput, setConvertedOutput] = useState<ConvertedFile | null>(null);
 
   const activeSessionRef = useRef<object | null>(null);
@@ -65,44 +66,6 @@ export const useConversion = ({ ffmpegRef, getFFmpeg, terminateWorker }: UseConv
   // If the user clicked "Use as input" on an OPFS-backed output, its folder is kept here so
   // the output cleanup effect won't delete it while it's still being read as the input.
   const chainedInputFolderRef = useRef<string[] | undefined>(undefined);
-
-  const pendingLogsRef = useRef('');
-  const logFlushFrameRef = useRef<number | null>(null);
-
-  const cancelScheduledLogFlush = useCallback(() => {
-    if (logFlushFrameRef.current !== null) {
-      cancelAnimationFrame(logFlushFrameRef.current);
-      logFlushFrameRef.current = null;
-    }
-  }, []);
-
-  const flushPendingLogs = useCallback(() => {
-    cancelScheduledLogFlush();
-    const buffered = pendingLogsRef.current;
-    if (!buffered) return;
-    pendingLogsRef.current = '';
-    setLogs(previous => (previous + buffered).slice(-100_000));
-  }, [cancelScheduledLogFlush]);
-
-  // Batch incoming FFmpeg log lines per animation frame so verbose encodes don't re-render on every line.
-  const appendLog = useCallback((message: string) => {
-    pendingLogsRef.current += `${message}\n`;
-    if (pendingLogsRef.current.length > 100_000) {
-      pendingLogsRef.current = pendingLogsRef.current.slice(-100_000);
-    }
-    if (logFlushFrameRef.current === null) {
-      logFlushFrameRef.current = requestAnimationFrame(() => {
-        logFlushFrameRef.current = null;
-        const buffered = pendingLogsRef.current;
-        if (!buffered) return;
-        pendingLogsRef.current = '';
-        setLogs(previous => (previous + buffered).slice(-100_000));
-      });
-    }
-  }, []);
-
-  // Release any scheduled log flush on unmount.
-  useEffect(() => () => cancelScheduledLogFlush(), [cancelScheduledLogFlush]);
 
   // Release the output's object URL and OPFS folder (unless promoted to input) when replaced or unmounted.
   useEffect(() => () => {
@@ -148,15 +111,22 @@ export const useConversion = ({ ffmpegRef, getFFmpeg, terminateWorker }: UseConv
 
   /** Abort and terminate the FFmpeg worker immediately (used on unmount, non-isolated cancel, or abort timeout). */
   const teardownConversion = useCallback(() => {
-    cancelScheduledLogFlush();
-    pendingLogsRef.current = '';
+    dropPendingLogs();
     clearCancelFallbackTimer();
     abortControllerRef.current?.abort();
     abortControllerRef.current = null;
     activeSessionRef.current = null;
     isConvertingRef.current = false;
     terminateWorker();
-  }, [cancelScheduledLogFlush, clearCancelFallbackTimer, terminateWorker]);
+  }, [clearCancelFallbackTimer, dropPendingLogs, terminateWorker]);
+
+  /**
+   * If a previous cooperative cancel hasn't finished unwinding yet, replace its worker synchronously
+   * so its fallback kill timer cannot terminate a newly started probe or conversion.
+   */
+  const flushPendingCancel = useCallback(() => {
+    if (cancelFallbackTimerRef.current !== null) teardownConversion();
+  }, [teardownConversion]);
 
   /** Release any OPFS folder owned by a previously chained input when the user picks a new file. */
   const discardChainedInput = useCallback(() => {
@@ -216,7 +186,7 @@ export const useConversion = ({ ffmpegRef, getFFmpeg, terminateWorker }: UseConv
     if (activeSessionRef.current) return;
 
     // If a previous cooperative cancel hasn't finished unwinding yet, replace the worker cleanly.
-    if (cancelFallbackTimerRef.current !== null) teardownConversion();
+    flushPendingCancel();
 
     setAlert(null);
     setRunningCommand(formatConversionCommand(ffmpegArgs, multiPass));
@@ -225,9 +195,7 @@ export const useConversion = ({ ffmpegRef, getFFmpeg, terminateWorker }: UseConv
     isConvertingRef.current = true;
     const controller = new AbortController();
     abortControllerRef.current = controller;
-    cancelScheduledLogFlush();
-    pendingLogsRef.current = '';
-    setLogs('');
+    clearLogs();
     setConvertedOutput(null);
     setIsConverting(true);
     markConversionStarted(file.name);
@@ -282,7 +250,7 @@ export const useConversion = ({ ffmpegRef, getFFmpeg, terminateWorker }: UseConv
         }
       }
     })();
-  }, [appendLog, cancelScheduledLogFlush, clearCancelFallbackTimer, ffmpegRef, flushPendingLogs, getFFmpeg, teardownConversion]);
+  }, [appendLog, clearCancelFallbackTimer, clearLogs, ffmpegRef, flushPendingCancel, flushPendingLogs, getFFmpeg]);
 
   return {
     alert,
@@ -296,6 +264,7 @@ export const useConversion = ({ ffmpegRef, getFFmpeg, terminateWorker }: UseConv
     convertedOutput,
     clearConvertedOutput: () => setConvertedOutput(null),
     cancelConversion,
+    flushPendingCancel,
     startConversion,
     teardownConversion,
     discardChainedInput,
