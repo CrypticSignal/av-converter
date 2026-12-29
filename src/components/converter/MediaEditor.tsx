@@ -210,6 +210,12 @@ const IdrControls = ({ useIdrFrames, onUseIdrFramesChange, idrProbeState, areMar
   );
 };
 
+export interface ElementMediaMeta {
+  duration?: number;
+  width?: number;
+  height?: number;
+}
+
 interface MediaEditorProps {
   file: File;
   /** Whether to show a video, audio, or still image preview element. */
@@ -223,6 +229,8 @@ interface MediaEditorProps {
   height?: number;
   /** Probed video frame rate (enables frame-level stepping). */
   fps?: number;
+  /** Called when the browser's preview element reads duration or natural dimensions (fallback if ffprobe fails). */
+  onMediaMeta?: (meta: ElementMediaMeta) => void;
   /** The chosen part, or null for the whole file. */
   trim: Trim | null;
   onChange: (trim: Trim | null) => void;
@@ -261,6 +269,7 @@ const MediaEditor = ({
   width,
   height,
   fps,
+  onMediaMeta,
   trim,
   onChange,
   allowIdrMode = false,
@@ -313,12 +322,20 @@ const MediaEditor = ({
     : isActivePreviewFailed;
   const isFallbackLoading = mediaKind === 'video'
     && (fallbackPreview?.status === 'preparing' || fallbackPreview?.status === 'generating');
-  const updateLoadedMediaMeta = (found: { duration?: number; width?: number; height?: number; failed?: boolean }) =>
+  const updateLoadedMediaMeta = (found: { duration?: number; width?: number; height?: number; failed?: boolean }) => {
     setLoadedMediaMeta(previous => ({
       ...(previous.url === activePreviewUrl ? previous : {}),
       url: activePreviewUrl,
       ...found,
     }));
+    if (found.duration !== undefined || found.width !== undefined || found.height !== undefined) {
+      onMediaMeta?.({
+        ...(found.duration !== undefined ? { duration: found.duration } : {}),
+        ...(found.width !== undefined ? { width: found.width } : {}),
+        ...(found.height !== undefined ? { height: found.height } : {}),
+      });
+    }
+  };
 
   const [trimUnit, setTrimUnit] = useState<'time' | 'frame'>('time');
   const [isCropMode, setIsCropMode] = useState(false);
@@ -380,8 +397,12 @@ const MediaEditor = ({
   const activeAspectRatio = ASPECT_PRESETS.find(preset => preset.id === cropAspectPresetId)?.ratio ?? null;
   const hasCrop = Boolean(resolveCropFilter(crop, naturalWidth, naturalHeight, rotate));
 
-  /** Capture the current video frame or image rotated by `angle` so CropOverlay aligns with it. */
+  /** Capture the current video frame or original still image rotated by `angle` so CropOverlay aligns with it. */
   const captureFrame = useCallback((angle: number) => {
+    if (mediaKind === 'image' && ((angle % 360) + 360) % 360 === 0) {
+      setFrozenFrameUrl(null);
+      return;
+    }
     const source = mediaKind === 'image' ? imageElementRef.current : mediaElementRef.current;
     const visual = source instanceof HTMLImageElement || source instanceof HTMLVideoElement ? source : null;
     setFrozenFrameUrl(captureRotatedFrame(visual, angle));
@@ -559,19 +580,26 @@ const MediaEditor = ({
         ) : mediaKind === 'image' ? (
           <div className="relative flex justify-center rounded-xl bg-terminal overflow-hidden p-1">
             <div className="relative inline-block max-h-80 max-w-full">
+              {/* Keep the unrotated source image mounted for rotation snapshots so angles never compound. */}
               <img
                 ref={imageElementRef}
-                src={isEditingFrozenFrame && frozenFrameUrl ? frozenFrameUrl : sourceObjectUrl}
-                alt={file.name}
-                className="block max-h-80 max-w-full rounded-lg object-contain select-none"
-                draggable={false}
+                src={sourceObjectUrl}
+                alt=""
+                aria-hidden="true"
+                className="hidden"
                 onLoad={event => {
                   const el = event.currentTarget;
-                  if (!isEditingFrozenFrame && el.naturalWidth > 0 && el.naturalHeight > 0) {
+                  if (el.naturalWidth > 0 && el.naturalHeight > 0) {
                     updateLoadedMediaMeta({ width: el.naturalWidth, height: el.naturalHeight });
                   }
                 }}
                 onError={() => updateLoadedMediaMeta({ failed: true })}
+              />
+              <img
+                src={isEditingFrozenFrame && frozenFrameUrl ? frozenFrameUrl : sourceObjectUrl}
+                alt={file.name}
+                className="block max-h-80 max-w-full rounded-lg object-contain select-none"
+                draggable={false}
               />
               {cropOverlay}
             </div>
@@ -590,9 +618,13 @@ const MediaEditor = ({
                 onLoadedMetadata={event => {
                   const el = event.currentTarget;
                   const value = el.duration;
+                  // Transcoded fallback previews are capped at 640px, so only report original-size dimensions.
+                  const isOriginalSize = !isFallbackReady || fallbackPreview.mode === 'remux';
                   updateLoadedMediaMeta({
                     ...(Number.isFinite(value) && value > 0 ? { duration: value } : {}),
-                    ...(el.videoWidth > 0 && el.videoHeight > 0 ? { width: el.videoWidth, height: el.videoHeight } : {}),
+                    ...(isOriginalSize && el.videoWidth > 0 && el.videoHeight > 0
+                      ? { width: el.videoWidth, height: el.videoHeight }
+                      : {}),
                   });
                 }}
                 onSeeked={event => {

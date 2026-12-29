@@ -3,7 +3,7 @@
  * the video with one of VIDEO_ENCODERS (see src/config/videoEncoders.tsx). ConverterPage.tsx shows these
  * when Video is picked.
  */
-import React from 'react';
+import React, { lazy, Suspense } from 'react';
 import { DEFAULT_SETTINGS, type FormatSettings, type SetSetting } from '../../config/formats';
 import { videoHasAudio } from '../../ffmpeg/createFFmpegArgs';
 import {
@@ -16,7 +16,8 @@ import DownmixControl from './DownmixControl';
 import SelectField from '../ui/SelectField';
 import SettingNote from '../ui/SettingNote';
 import Subsection from '../ui/Subsection';
-import TargetSizeSettings from './TargetSizeSettings';
+
+const TargetSizeSettings = lazy(() => import('./TargetSizeSettings'));
 
 interface Props {
   settings: FormatSettings;
@@ -141,19 +142,27 @@ export const VideoEncoderSettings = ({
       )}
 
       {usesTargetSize ? (
-        <TargetSizeSettings
-          settings={settings}
-          set={set}
-          originalContainer={originalContainer}
-          clipDuration={clipDuration}
-          probedFps={probedFps}
-          probedHeight={probedHeight}
-          hasAudioStream={hasAudioStream}
-          audioBitrate={audioBitrate}
-          outputAudioTracks={outputAudioTracks}
-          estimatedOutputBytes={estimatedOutputBytes}
-          unconstrainedCrfBytes={unconstrainedCrfBytes}
-        />
+        <Suspense
+          fallback={
+            <div className="rounded-xl border border-edge bg-surface-recessed px-3.5 py-4 text-xs text-fg-secondary">
+              Loading target size settings…
+            </div>
+          }
+        >
+          <TargetSizeSettings
+            settings={settings}
+            set={set}
+            originalContainer={originalContainer}
+            clipDuration={clipDuration}
+            probedFps={probedFps}
+            probedHeight={probedHeight}
+            hasAudioStream={hasAudioStream}
+            audioBitrate={audioBitrate}
+            outputAudioTracks={outputAudioTracks}
+            estimatedOutputBytes={estimatedOutputBytes}
+            unconstrainedCrfBytes={unconstrainedCrfBytes}
+          />
+        </Suspense>
       ) : (
         encoder.Panel && <div className="space-y-3"><encoder.Panel settings={settings} set={set} /></div>
       )}

@@ -51,4 +51,23 @@ describe('extractManualTail', () => {
       'in.mkv',
     )).toBe("-map '0:V?' -c:V copy -c:a flac out.mkv");
   });
+
+  it('strips 2-pass flags so 2-Pass ABR commands remain runnable in manual mode', () => {
+    expect(extractManualTail(
+      ['-i', 'in.mp4', ...LIMITS, '-map', '0:V:0', '-c:v', 'libx264', '-b:v', '1200k', '-pass', '2', '-passlogfile', 'ffmpeg2pass', 'out.mp4'],
+      'in.mp4',
+    )).toBe('-map 0:V:0 -c:v libx264 -b:v 1200k out.mp4');
+  });
+
+  it('strips x265 2-pass params while keeping other -x265-params entries', () => {
+    expect(extractManualTail(
+      ['-i', 'in.mp4', '-c:v', 'libx265', '-b:v', '1000k', '-x265-params', 'pass=2:stats=x265_2pass.log', 'out.mp4'],
+      'in.mp4',
+    )).toBe('-c:v libx265 -b:v 1000k out.mp4');
+
+    expect(extractManualTail(
+      ['-i', 'in.mp4', '-c:v', 'libx265', '-b:v', '1000k', '-x265-params', 'rc-lookahead=30:pass=2:stats=x265_2pass.log:qcomp=0.7', 'out.mp4'],
+      'in.mp4',
+    )).toBe('-c:v libx265 -b:v 1000k -x265-params rc-lookahead=30:qcomp=0.7 out.mp4');
+  });
 });

@@ -1,9 +1,10 @@
-import { FormEvent, useCallback, useEffect, useRef, useState } from 'react';
+import { FormEvent, useEffect, useRef, useState } from 'react';
 import Alert from '../components/ui/Alert';
 import Button from '../components/ui/Button';
 import SelectField from '../components/ui/SelectField';
 import TextField from '../components/ui/TextField';
 import OperationStatus from '../components/OperationStatus';
+import { useBatchedLogs } from '../hooks/useBatchedLogs';
 import { downloadProgress, OperationProgress } from '../utils/progress';
 import { downloadFile } from '../utils/downloadFile';
 
@@ -38,52 +39,17 @@ export default function DownloadPage() {
   const [videoUrl, setVideoUrl] = useState('');
   const [downloadType, setDownloadType] = useState('default');
   const [isDownloading, setIsDownloading] = useState(false);
-  const [logs, setLogs] = useState('');
+  const { logs, appendLog, flushPendingLogs, clearLogs } = useBatchedLogs();
   const [errorMessage, setErrorMessage] = useState('');
   const [readyDownload, setReadyDownload] = useState<{ url: string; filename: string } | null>(null);
   const abortControllerRef = useRef<AbortController | null>(null);
   const [progress, setProgress] = useState<OperationProgress>({ stage: 'Ready' });
-  const pendingLogsRef = useRef('');
-  const logFlushFrameRef = useRef<number | null>(null);
-
-  const cancelScheduledLogFlush = useCallback(() => {
-    if (logFlushFrameRef.current !== null) {
-      cancelAnimationFrame(logFlushFrameRef.current);
-      logFlushFrameRef.current = null;
-    }
-  }, []);
-
-  const flushPendingLogs = useCallback(() => {
-    cancelScheduledLogFlush();
-    const buffered = pendingLogsRef.current;
-    if (!buffered) return;
-    pendingLogsRef.current = '';
-    setLogs(previous => (previous + buffered).slice(-100_000));
-  }, [cancelScheduledLogFlush]);
-
-  // Batch yt-dlp log lines per animation frame so verbose downloads don't re-render on every line.
-  const appendLog = useCallback((message: string) => {
-    pendingLogsRef.current += `${message}\n`;
-    if (pendingLogsRef.current.length > 100_000) {
-      pendingLogsRef.current = pendingLogsRef.current.slice(-100_000);
-    }
-    if (logFlushFrameRef.current === null) {
-      logFlushFrameRef.current = requestAnimationFrame(() => {
-        logFlushFrameRef.current = null;
-        const buffered = pendingLogsRef.current;
-        if (!buffered) return;
-        pendingLogsRef.current = '';
-        setLogs(previous => (previous + buffered).slice(-100_000));
-      });
-    }
-  }, []);
 
   useEffect(() => () => {
-    cancelScheduledLogFlush();
     const current = abortControllerRef.current;
     abortControllerRef.current = null;
     current?.abort();
-  }, [cancelScheduledLogFlush]);
+  }, []);
 
   // Warn before accidentally closing or refreshing the tab while a download is running.
   useEffect(() => {
@@ -122,9 +88,7 @@ export default function DownloadPage() {
     const isActive = () => abortControllerRef.current === requestController && !requestController.signal.aborted;
     setProgress({ stage: 'Loading metadata' });
     setIsDownloading(true);
-    cancelScheduledLogFlush();
-    pendingLogsRef.current = '';
-    setLogs('');
+    clearLogs();
     setErrorMessage('');
     setReadyDownload(null);
     try {
