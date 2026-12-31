@@ -217,32 +217,74 @@ describe('parsePacketsCompact and classifyStreamBitrateMode', () => {
 describe('parseKeyframesOutput', () => {
   it('extracts keyframes with packet indices, normalizes by format start_time, and reads stream codec', () => {
     const csv = [
-      'packet,1.466667,1.400000,K__,MPEGTS Stream ID,224',
-      'packet,1.500000,1.433333,___,MPEGTS Stream ID,224',
-      'packet,1.533333,1.466667,___,MPEGTS Stream ID,224',
-      'packet,2.466667,2.400000,K__,MPEGTS Stream ID,224',
-      'packet,N/A,3.466667,K__',
-      'stream,h264',
+      'packet,132000,1.466667,126000,1.400000,K__,MPEGTS Stream ID,224',
+      'packet,135000,1.500000,129000,1.433333,___,MPEGTS Stream ID,224',
+      'packet,138000,1.533333,132000,1.466667,___,MPEGTS Stream ID,224',
+      'packet,222000,2.466667,216000,2.400000,K__,MPEGTS Stream ID,224',
+      'packet,N/A,N/A,312000,3.466667,K__',
+      'stream,h264,1/90000',
       'format,1.466667',
     ].join('\n');
 
+    // 222000/90000 = 2.466666666...s; subtracting format.start_time (1.466667s) yields 0.999999666...s,
+    // so re-encoding floors to 0.999999 (start_time + ss = 2.466666 <= PTS) and stream copy ceils to 1 (>= PTS).
     expect(parseKeyframesOutput(csv)).toEqual({
       codec: 'h264',
       totalPackets: 5,
       keyframes: [
         { time: 0, packetIndex: 0 },
-        { time: 1, packetIndex: 3 },
-        { time: 2, packetIndex: 4 },
+        { time: 0.999999, copySeekTime: 1, packetIndex: 3 },
+        { time: 1.999999, copySeekTime: 2, packetIndex: 4 },
       ],
     });
   });
 
-  it('deduplicates identical keyframe timestamps and ignores malformed rows', () => {
+  it('computes exact floor time (for re-encoding) and ceil copySeekTime (for stream copy) from rational pts * time_base', () => {
+    // 43/30 = 1.433333333...s -> time floors to 1.433333 (<= true PTS) and copySeekTime ceils to 1.433334 (>= true PTS).
+    const repeatingCsv = [
+      'packet,0,0.000000,0,0.000000,K__',
+      'packet,129000,1.433333,129000,1.433333,K__',
+      'stream,h264,1/90000',
+      'format,0.000000',
+    ].join('\n');
+    expect(parseKeyframesOutput(repeatingCsv).keyframes).toEqual([
+      { time: 0, packetIndex: 0 },
+      { time: 1.433333, copySeekTime: 1.433334, packetIndex: 1 },
+    ]);
+
+    // 30030/24000 = 1.25125s is an exact microsecond: floor === ceil, so copySeekTime is omitted.
+    const exactCsv = [
+      'packet,0,0.000000,0,0.000000,K__',
+      'packet,30030,1.251250,28028,1.167833,K__',
+      'stream,h264,1/24000',
+      'format,0.000000',
+    ].join('\n');
+    expect(parseKeyframesOutput(exactCsv).keyframes).toEqual([
+      { time: 0, packetIndex: 0 },
+      { time: 1.25125, packetIndex: 1 },
+    ]);
+
+    // When format.start_time (1.433333) was truncated down from 129000/90000, packet 1's copySeekTime
+    // (1.000001) ensures start_time + ss (2.433334) >= true PTS (219000/90000 = 2.4333333...) for stream copy,
+    // while time (1) keeps start_time + ss (2.433333) <= true PTS for re-encoding.
+    const offsetCsv = [
+      'packet,129000,1.433333,129000,1.433333,K__',
+      'packet,219000,2.433333,219000,2.433333,K__',
+      'stream,h264,1/90000',
+      'format,1.433333',
+    ].join('\n');
+    expect(parseKeyframesOutput(offsetCsv).keyframes).toEqual([
+      { time: 0, copySeekTime: 0.000001, packetIndex: 0 },
+      { time: 1, copySeekTime: 1.000001, packetIndex: 1 },
+    ]);
+  });
+
+  it('deduplicates identical keyframe timestamps, ignores malformed rows, and falls back to pts_time without time_base', () => {
     const csv = [
-      'packet,0.000000,0.000000,K__',
-      'packet,0.000000,0.000000,K__',
-      'packet,N/A,N/A,K__',
-      'packet,1.251250,1.167833,K__',
+      'packet,0,0.000000,0,0.000000,K__',
+      'packet,0,0.000000,0,0.000000,K__',
+      'packet,N/A,N/A,N/A,N/A,K__',
+      'packet,N/A,1.251250,N/A,1.167833,K__',
       'format,N/A',
     ].join('\n');
 
@@ -251,6 +293,27 @@ describe('parseKeyframesOutput', () => {
       keyframes: [
         { time: 0, packetIndex: 0 },
         { time: 1.25125, packetIndex: 3 },
+      ],
+    });
+  });
+
+  it('filters strict IDR flags in raw packet order before timestamp sorting and deduplication', () => {
+    const csv = [
+      'packet,180000,2.000000,171000,1.900000,K__', // pkt 0: IDR, out-of-order timestamp
+      'packet,90000,1.000000,81000,0.900000,K__',   // pkt 1: non-IDR, duplicate timestamp with pkt 2
+      'packet,90000,1.000000,85500,0.950000,K__',   // pkt 2: IDR, same timestamp as pkt 1
+      'packet,N/A,N/A,N/A,N/A,K__',                 // pkt 3: malformed timestamp, non-IDR
+      'packet,270000,3.000000,261000,2.900000,K__', // pkt 4: non-IDR
+      'stream,h264,1/90000',
+      'format,0.000000',
+    ].join('\n');
+
+    expect(parseKeyframesOutput(csv, [true, false, true, false, false])).toEqual({
+      codec: 'h264',
+      totalPackets: 5,
+      keyframes: [
+        { time: 1, packetIndex: 2 },
+        { time: 2, packetIndex: 0 },
       ],
     });
   });
@@ -330,5 +393,61 @@ describe('probeKeyframes AbortSignal handling', () => {
 
     expect(receivedSignals).toEqual([controller.signal]);
     expect(unmounts).toEqual(['/probe-keyframes']);
+  });
+
+  it('applies trace_headers IDR flags in raw packet order before deduplicating or sorting', async () => {
+    const { probeKeyframes } = await import('./probeFile');
+    const csv = [
+      'packet,180000,2.000000,171000,1.900000,K__', // pkt 0: IDR (nal_unit_type 5)
+      'packet,90000,1.000000,81000,0.900000,K__',   // pkt 1: non-IDR (nal_unit_type 1), duplicate timestamp
+      'packet,90000,1.000000,85500,0.950000,K__',   // pkt 2: IDR (nal_unit_type 5), duplicate timestamp
+      'packet,270000,3.000000,261000,2.900000,K__', // pkt 3: non-IDR (nal_unit_type 1)
+      'stream,h264,1/90000',
+      'format,0.000000',
+    ].join('\n');
+    const traceLogs = [
+      '[trace_headers @ 0x1] Packet: 1000 bytes, key frame, pts 2000.',
+      '[trace_headers @ 0x1] 3           nal_unit_type                                           00101 = 5',
+      '[trace_headers @ 0x1] Packet: 1000 bytes, key frame, pts 1000.',
+      '[trace_headers @ 0x1] 3           nal_unit_type                                           00001 = 1',
+      '[trace_headers @ 0x1] Packet: 1000 bytes, key frame, pts 1000.',
+      '[trace_headers @ 0x1] 3           nal_unit_type                                           00101 = 5',
+      '[trace_headers @ 0x1] Packet: 1000 bytes, key frame, pts 3000.',
+      '[trace_headers @ 0x1] 3           nal_unit_type                                           00001 = 1',
+    ];
+    let logListener: ((entry: { message: string }) => void) | undefined;
+    const fakeFFmpeg = {
+      loaded: true,
+      load: async () => true,
+      createDir: async () => true,
+      deleteFile: async () => true,
+      mount: async () => true,
+      unmount: async () => true,
+      ffprobe: async () => 0,
+      exec: async () => {
+        for (const message of traceLogs) logListener?.({ message });
+        return 0;
+      },
+      readFile: async () => csv,
+      on: (_event: string, listener: (entry: { message: string }) => void) => { logListener = listener; },
+      off: () => { logListener = undefined; },
+    };
+
+    const result = await probeKeyframes(
+      fakeFFmpeg as unknown as import('@ffmpeg/ffmpeg').FFmpeg,
+      new File(['video'], 'clip.mp4'),
+      'h264',
+      () => true,
+    );
+
+    expect(result).toEqual({
+      keyframes: [
+        { time: 1, packetIndex: 2 },
+        { time: 2, packetIndex: 0 },
+      ],
+      totalPackets: 4,
+      strictIdrChecked: true,
+      excludedNonIdrCount: 2,
+    });
   });
 });

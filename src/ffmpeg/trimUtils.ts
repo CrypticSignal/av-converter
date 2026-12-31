@@ -8,6 +8,8 @@ import type { Keyframe } from './probeFile';
 /** A valid lossless cut boundary: either an exact IDR frame or the end of the file (EOF). */
 export interface CutPoint {
   time: number;
+  /** Microsecond ceiling (>= true PTS) for stream-copy `-ss` when `time` was floored from a repeating fraction. */
+  copySeekTime?: number;
   /** 0-based video packet index for IDR frames; undefined for the synthetic end-of-file point. */
   packetIndex?: number;
   /** True when this point is the end of the file (so -t is omitted and no final frames are clipped). */
@@ -34,7 +36,14 @@ export const buildCutPoints = (keyframes: readonly Keyframe[], duration: number)
     if (kf.time < -0.001 || kf.time > duration + 0.001) continue;
     const clamped = Math.max(0, Math.min(duration, kf.time));
     if (points.length > 0 && clamped - points[points.length - 1].time <= 1e-6) continue;
-    points.push({ time: clamped, packetIndex: kf.packetIndex });
+    const copySeekTime = kf.copySeekTime !== undefined && clamped === kf.time && kf.copySeekTime <= duration
+      ? kf.copySeekTime
+      : undefined;
+    points.push({
+      time: clamped,
+      ...(copySeekTime !== undefined ? { copySeekTime } : {}),
+      packetIndex: kf.packetIndex,
+    });
   }
   if (points.length === 0) return [];
   const last = points[points.length - 1];
@@ -108,17 +117,24 @@ export const trimFromCutPoints = (
   const startPoint = points[startIndex];
   const endPoint = points[endIndex];
   if (!startPoint || !endPoint || startIndex >= endIndex) return null;
-  if (startIndex === 0 && endIndex === points.length - 1 && startPoint.time <= 0.001) return null;
+  const startsAtFileStart = startIndex === 0 && startPoint.time <= 0.001;
+  if (startsAtFileStart && endIndex === points.length - 1) return null;
   const frameCount = !endPoint.isEnd
     && startPoint.packetIndex !== undefined
     && endPoint.packetIndex !== undefined
     && endPoint.packetIndex > startPoint.packetIndex
     ? endPoint.packetIndex - startPoint.packetIndex
     : undefined;
+  // Starting at the first keyframe needs no -ss seek (avoids -ss 0.000001 on truncated start_time files).
+  const start = startsAtFileStart ? 0 : startPoint.time;
+  const copyStart = !startsAtFileStart && startPoint.copySeekTime !== undefined
+    ? startPoint.copySeekTime
+    : undefined;
   return {
-    start: startPoint.time,
+    start,
     end: endPoint.time,
     exact: true,
+    ...(copyStart !== undefined ? { copyStart } : {}),
     ...(frameCount !== undefined ? { frameCount } : {}),
     ...(endPoint.isEnd ? { toEnd: true } : {}),
   };

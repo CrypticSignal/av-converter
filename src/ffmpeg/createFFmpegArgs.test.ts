@@ -469,7 +469,7 @@ describe('video encoders', () => {
     expect(args).toEqual([
       '-ss', '5', '-i', 'in.mkv', '-t', '10',
       '-map', '0:V:0', '-map', '0:a:0?', '-c:v', 'copy',
-      '-c:a', 'aac', '-b:a', '192k', 'output.mp4',
+      '-c:a', 'aac', '-b:a', '192k', '-avoid_negative_ts', 'make_zero', 'output.mp4',
     ]);
 
     const mkvCopy = createVideoArgs(
@@ -484,34 +484,54 @@ describe('video encoders', () => {
     });
   });
 
-  it('uses microsecond precision and -frames:v for exact IDR stream-copy trims, and omits -t when cutting to EOF', () => {
+  it('uses microsecond precision, -frames:v, and -avoid_negative_ts for exact IDR stream-copy trims, omitting -t at EOF or without audio', () => {
     const copySettings = { ...DEFAULT_SETTINGS, outputType: 'video' as const, videoEncoder: 'copy', videoContainer: 'mp4', videoAudio: 'copy' as const };
-    // Exact IDR-to-IDR cut preserves microsecond timestamps and adds -frames:v to prevent B-frame DTS overshoot.
+    // Exact IDR-to-IDR cut with audio preserves microsecond timestamps, adds -frames:v and -avoid_negative_ts make_zero.
     expect(createVideoArgs('in.mp4', copySettings, 'clip', 0, [], {
       start: 1.25125, end: 3.75375, exact: true, frameCount: 60,
     }).ffmpegArgs).toEqual([
       '-ss', '1.25125', '-i', 'in.mp4', '-t', '2.5025',
-      '-map', '0:V:0', '-map', '0:a:0?', '-c:v', 'copy', '-frames:v', '60', '-c:a', 'copy', 'clip.mp4',
+      '-map', '0:V:0', '-map', '0:a:0?', '-c:v', 'copy', '-frames:v', '60', '-c:a', 'copy', '-avoid_negative_ts', 'make_zero', 'clip.mp4',
+    ]);
+    // Video-only IDR stream copy (audio removed or input has no audio) omits -t so -frames:v is the sole boundary.
+    expect(createVideoArgs('in.mp4', { ...copySettings, videoAudio: 'none' }, 'clip', 0, [], {
+      start: 1.25125, end: 3.75375, exact: true, frameCount: 60,
+    }).ffmpegArgs).toEqual([
+      '-ss', '1.25125', '-i', 'in.mp4',
+      '-map', '0:V:0', '-c:v', 'copy', '-frames:v', '60', '-avoid_negative_ts', 'make_zero', 'clip.mp4',
+    ]);
+    expect(createVideoArgs('in.mp4', copySettings, 'clip', 0, [], {
+      start: 1.25125, end: 3.75375, exact: true, frameCount: 60,
+    }, { hasAudioStream: false }).ffmpegArgs).toEqual([
+      '-ss', '1.25125', '-i', 'in.mp4',
+      '-map', '0:V:0', '-map', '0:a:0?', '-c:v', 'copy', '-frames:v', '60', '-c:a', 'copy', '-avoid_negative_ts', 'make_zero', 'clip.mp4',
     ]);
     // IDR-to-EOF omits -t and -frames:v so the final frames are never clipped.
     expect(createVideoArgs('in.mp4', copySettings, 'clip', 0, [], {
       start: 2.5025, end: 6.006, exact: true, toEnd: true,
     }).ffmpegArgs).toEqual([
       '-ss', '2.5025', '-i', 'in.mp4',
-      '-map', '0:V:0', '-map', '0:a:0?', '-c:v', 'copy', '-c:a', 'copy', 'clip.mp4',
+      '-map', '0:V:0', '-map', '0:a:0?', '-c:v', 'copy', '-c:a', 'copy', '-avoid_negative_ts', 'make_zero', 'clip.mp4',
     ]);
-    // Re-encoding with IDR trim keeps microsecond -ss/-t but omits -frames:v so FPS changes still work.
+    // Re-encoding with IDR trim uses floored `start` (not `copyStart`) so accurate_seek keeps the start keyframe,
+    // and omits -frames:v / -avoid_negative_ts so FPS changes still work.
     const reencodeArgs = createVideoArgs(
       'in.mp4',
       { ...copySettings, videoEncoder: 'ffv1', videoContainer: 'mkv', videoAudio: 'none', videoFps: '15' },
       'clip',
       0,
       [],
-      { start: 1.25125, end: 3.75375, exact: true, frameCount: 60 },
+      { start: 1.433333, copyStart: 1.433334, end: 3.433333, exact: true, frameCount: 60 },
     ).ffmpegArgs;
     expect(reencodeArgs).toEqual([
-      '-ss', '1.25125', '-i', 'in.mp4', '-t', '2.5025',
+      '-ss', '1.433333', '-i', 'in.mp4', '-t', '2',
       '-map', '0:V:0', '-c:v', 'ffv1', '-vf', 'fps=15', 'clip.mkv',
+    ]);
+    // Stream copy uses ceiled `copyStart` so backward seeking lands on the exact keyframe (not the previous GOP).
+    expect(createVideoArgs('in.mp4', copySettings, 'clip', 0, [], {
+      start: 1.433333, copyStart: 1.433334, end: 3.433333, exact: true, frameCount: 60,
+    }).ffmpegArgs.slice(0, 6)).toEqual([
+      '-ss', '1.433334', '-i', 'in.mp4', '-t', '2',
     ]);
   });
 
@@ -685,8 +705,10 @@ describe('video encoders', () => {
   it('trims audio and keep-video conversions with -ss before -i and -t after -i', () => {
     expect(createFFmpegArgs('song.wav', 'MP3', DEFAULT_SETTINGS, 'clip', 0, { start: 10.5, end: 25 }).ffmpegArgs)
       .toEqual(['-ss', '10.5', '-i', 'song.wav', '-t', '14.5', '-map', '0:a:0', '-c:a', 'libmp3lame', '-b:a', '192k', ...STEREO_AT_MOST, 'clip.mp3']);
-    expect(createFFmpegArgs('movie.mkv', 'FLAC', { ...DEFAULT_SETTINGS, isKeepVideo: true }, 'clip', 0, { start: 3, end: 8 }).ffmpegArgs.slice(0, 8))
+    const keepVideoArgs = createFFmpegArgs('movie.mkv', 'FLAC', { ...DEFAULT_SETTINGS, isKeepVideo: true }, 'clip', 0, { start: 3, end: 8 }).ffmpegArgs;
+    expect(keepVideoArgs.slice(0, 8))
       .toEqual(['-fflags', '+genpts', '-ss', '3', '-i', 'movie.mkv', '-t', '5']);
+    expect(keepVideoArgs.slice(-3)).toEqual(['-avoid_negative_ts', 'make_zero', 'clip.mkv']);
   });
 });
 

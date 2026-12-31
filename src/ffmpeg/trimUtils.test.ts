@@ -69,6 +69,29 @@ describe('IDR cut points & snapping', () => {
     expect(snapTrimToCutPoints(points, 0.1, 5.95)).toBeNull();
   });
 
+  it('propagates copySeekTime to copyStart for interior cuts and omits it when starting at file start', () => {
+    const rationalPoints = buildCutPoints([
+      { time: 0.000001, copySeekTime: 0.000002, packetIndex: 0 },
+      { time: 1.433333, copySeekTime: 1.433334, packetIndex: 43 },
+      { time: 2.866666, copySeekTime: 2.866667, packetIndex: 86 },
+    ], 4);
+    // Starting at packet 0 normalizes start to 0 and drops copyStart so FFmpeg omits -ss.
+    expect(snapTrimToCutPoints(rationalPoints, 0, 1.433333)).toEqual({
+      start: 0,
+      end: 1.433333,
+      exact: true,
+      frameCount: 43,
+    });
+    // Starting at an interior keyframe carries copySeekTime into copyStart.
+    expect(snapTrimToCutPoints(rationalPoints, 1.433333, 2.866666)).toEqual({
+      start: 1.433333,
+      copyStart: 1.433334,
+      end: 2.866666,
+      exact: true,
+      frameCount: 43,
+    });
+  });
+
   it('prevents start from meeting or passing end when dragging a handle', () => {
     const points = buildCutPoints(keyframes, duration);
     // End is at KF 2 (2.5025); dragging start to 3.0 clamps start to KF 1 (1.25125).
