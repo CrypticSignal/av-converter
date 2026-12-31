@@ -5,7 +5,7 @@
  * (Chromium, with the app's own FFmpeg core) to each audio format with "Keep the video" on, then
  * checks the downloaded file with ffprobe and a full decode: it must have the copied video and
  * the new audio codec, decode without errors, and be named with the input's extension, or .mkv
- * where the container can't hold the audio format (see keepVideoExtension).
+ * where the container can't hold the audio format (see keepVideoFormat).
  *
  * Usage:
  *   yarn build                      # once, and after changes: the script serves ./build

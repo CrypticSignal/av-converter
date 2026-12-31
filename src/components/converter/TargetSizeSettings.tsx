@@ -4,7 +4,7 @@
  */
 import React, { useState } from 'react';
 import type { FormatSettings, SetSetting } from '../../config/formats';
-import { videoContainerOf, videoEncoderOf, type OriginalContainer } from '../../config/videoEncoders';
+import { videoContainerOf, videoEncoderOf, X26X_PRESETS, type OriginalContainer } from '../../config/videoEncoders';
 import { resolveVideoFps, videoHasAudio } from '../../ffmpeg/createFFmpegArgs';
 import {
   encoderRateControlCaps,
@@ -13,6 +13,8 @@ import {
   resolveTargetSizeParams,
   SIZE_CONSTRAINING_METHODS,
   SIZE_METHOD_MAP,
+  TARGET_SIZE_BUDGET_RESET,
+  TARGET_SIZE_RATE_CONTROL_RESET,
   tightBitrateAdvice,
   type SizeConstrainingMethod,
   type TargetSizeUnit,
@@ -23,9 +25,6 @@ import SelectField from '../ui/SelectField';
 import SettingNote from '../ui/SettingNote';
 import Subsection from '../ui/Subsection';
 import TextField from '../ui/TextField';
-
-const X26X_PRESETS = ['ultrafast', 'superfast', 'veryfast', 'faster', 'fast', 'medium', 'slow', 'slower', 'veryslow']
-  .map(preset => [preset, preset] as const);
 
 interface AutoNumberFieldProps {
   id: string;
@@ -146,6 +145,44 @@ const AutoNumberField = ({
   );
 };
 
+type StringSettingKey = {
+  [K in keyof FormatSettings]: FormatSettings[K] extends string ? K : never;
+}[keyof FormatSettings];
+
+interface EncoderQualityDescriptor {
+  crf: { id: string; key: StringSettingKey; min: number; max: number; note: string };
+  speed:
+    | { kind: 'preset'; id: string; key: StringSettingKey; helperText: string }
+    | { kind: 'slider'; id: string; key: StringSettingKey; min: number; max: number };
+}
+
+const ENCODER_QUALITY_CONTROLS: Record<string, EncoderQualityDescriptor> = {
+  libx264: {
+    crf: { id: 'target_x264_crf', key: 'x264Crf', min: 0, max: 51, note: 'Target quality before the bitrate cap kicks in (20–23 is a good baseline).' },
+    speed: { kind: 'preset', id: 'target_x264_preset', key: 'x264Preset', helperText: 'Slower presets squeeze noticeably better quality into the same file size cap, at the cost of encoding time.' },
+  },
+  libx265: {
+    crf: { id: 'target_x265_crf', key: 'x265Crf', min: 0, max: 51, note: 'Target quality before the VBV cap kicks in (24–28 is typical for HEVC).' },
+    speed: { kind: 'preset', id: 'target_x265_preset', key: 'x265Preset', helperText: 'Slower presets improve compression efficiency inside tight file size caps.' },
+  },
+  'libvpx-vp9': {
+    crf: { id: 'target_vpx_crf', key: 'vpxCrf', min: 0, max: 63, note: 'Target quality before the bitrate cap kicks in (28–31 is typical for VP9).' },
+    speed: { kind: 'slider', id: 'target_vpx_speed', key: 'vpxSpeed', min: 0, max: 5 },
+  },
+  'libaom-av1': {
+    crf: { id: 'target_aom_crf', key: 'aomCrf', min: 0, max: 63, note: 'Target quality before the bitrate cap kicks in (28–34 is typical for AV1).' },
+    speed: { kind: 'slider', id: 'target_aom_speed', key: 'aomSpeed', min: 5, max: 8 },
+  },
+  libsvtav1: {
+    crf: { id: 'target_av1_crf', key: 'av1Crf', min: 0, max: 63, note: 'Target quality before the max bitrate (-maxrate) cap kicks in (28–35 is typical).' },
+    speed: { kind: 'slider', id: 'target_av1_preset', key: 'av1Preset', min: 4, max: 12 },
+  },
+  libvpx: {
+    crf: { id: 'target_vp8_crf', key: 'vp8Crf', min: 4, max: 63, note: 'Target quality before the bitrate cap kicks in (10 is a good starting point).' },
+    speed: { kind: 'slider', id: 'target_vp8_speed', key: 'vpxSpeed', min: 0, max: 5 },
+  },
+};
+
 /** CRF slider + Preset/Speed controls tailored for target-size mode (hides CRF when the method is pure bitrate). */
 const TargetSizeEncoderQualityControls = ({
   encoderName,
@@ -158,87 +195,28 @@ const TargetSizeEncoderQualityControls = ({
   set: SetSetting;
   showCrf: boolean;
 }) => {
-  if (encoderName === 'libx264') {
-    return <>
+  const controls = ENCODER_QUALITY_CONTROLS[encoderName];
+  if (!controls) return null;
+  const { crf, speed } = controls;
+  return (
+    <>
       {showCrf && (
         <>
-          <LabeledSlider id="target_x264_crf" label="CRF" value={settings.x264Crf}
-            onChange={v => set('x264Crf', v)} min={0} max={51} step={1} />
-          <SettingNote>Target quality before the bitrate cap kicks in (20–23 is a good baseline).</SettingNote>
+          <LabeledSlider id={crf.id} label="CRF" value={settings[crf.key]}
+            onChange={v => set(crf.key, v)} min={crf.min} max={crf.max} step={1} />
+          <SettingNote>{crf.note}</SettingNote>
         </>
       )}
-      <SelectField id="target_x264_preset" label="Preset" value={settings.x264Preset}
-        onChange={v => set('x264Preset', v)} options={X26X_PRESETS}
-        helperText="Slower presets squeeze noticeably better quality into the same file size cap, at the cost of encoding time." />
-    </>;
-  }
-  if (encoderName === 'libx265') {
-    return <>
-      {showCrf && (
-        <>
-          <LabeledSlider id="target_x265_crf" label="CRF" value={settings.x265Crf}
-            onChange={v => set('x265Crf', v)} min={0} max={51} step={1} />
-          <SettingNote>Target quality before the VBV cap kicks in (24–28 is typical for HEVC).</SettingNote>
-        </>
+      {speed.kind === 'preset' ? (
+        <SelectField id={speed.id} label="Preset" value={settings[speed.key]}
+          onChange={v => set(speed.key, v)} options={X26X_PRESETS}
+          helperText={speed.helperText} />
+      ) : (
+        <LabeledSlider id={speed.id} label="Speed" value={settings[speed.key]}
+          onChange={v => set(speed.key, v)} min={speed.min} max={speed.max} step={1} />
       )}
-      <SelectField id="target_x265_preset" label="Preset" value={settings.x265Preset}
-        onChange={v => set('x265Preset', v)} options={X26X_PRESETS}
-        helperText="Slower presets improve compression efficiency inside tight file size caps." />
-    </>;
-  }
-  if (encoderName === 'libvpx-vp9') {
-    return <>
-      {showCrf && (
-        <>
-          <LabeledSlider id="target_vpx_crf" label="CRF" value={settings.vpxCrf}
-            onChange={v => set('vpxCrf', v)} min={0} max={63} step={1} />
-          <SettingNote>Target quality before the bitrate cap kicks in (28–31 is typical for VP9).</SettingNote>
-        </>
-      )}
-      <LabeledSlider id="target_vpx_speed" label="Speed" value={settings.vpxSpeed}
-        onChange={v => set('vpxSpeed', v)} min={0} max={5} step={1} />
-    </>;
-  }
-  if (encoderName === 'libaom-av1') {
-    return <>
-      {showCrf && (
-        <>
-          <LabeledSlider id="target_aom_crf" label="CRF" value={settings.aomCrf}
-            onChange={v => set('aomCrf', v)} min={0} max={63} step={1} />
-          <SettingNote>Target quality before the bitrate cap kicks in (28–34 is typical for AV1).</SettingNote>
-        </>
-      )}
-      <LabeledSlider id="target_aom_speed" label="Speed" value={settings.aomSpeed}
-        onChange={v => set('aomSpeed', v)} min={5} max={8} step={1} />
-    </>;
-  }
-  if (encoderName === 'libsvtav1') {
-    return <>
-      {showCrf && (
-        <>
-          <LabeledSlider id="target_av1_crf" label="CRF" value={settings.av1Crf}
-            onChange={v => set('av1Crf', v)} min={0} max={63} step={1} />
-          <SettingNote>Target quality before the max bitrate (-maxrate) cap kicks in (28–35 is typical).</SettingNote>
-        </>
-      )}
-      <LabeledSlider id="target_av1_preset" label="Speed" value={settings.av1Preset}
-        onChange={v => set('av1Preset', v)} min={4} max={12} step={1} />
-    </>;
-  }
-  if (encoderName === 'libvpx') {
-    return <>
-      {showCrf && (
-        <>
-          <LabeledSlider id="target_vp8_crf" label="CRF" value={settings.vp8Crf}
-            onChange={v => set('vp8Crf', v)} min={4} max={63} step={1} />
-          <SettingNote>Target quality before the bitrate cap kicks in (10 is a good starting point).</SettingNote>
-        </>
-      )}
-      <LabeledSlider id="target_vp8_speed" label="Speed" value={settings.vpxSpeed}
-        onChange={v => set('vpxSpeed', v)} min={0} max={5} step={1} />
-    </>;
-  }
-  return null;
+    </>
+  );
 };
 
 export interface TargetSizeSettingsProps {
@@ -275,12 +253,7 @@ const TargetSizeSettings = ({
   const methodInfo = SIZE_METHOD_MAP[activeMethod];
   const availableMethods = SIZE_CONSTRAINING_METHODS.filter(m => caps.supportsTwoPass || !m.usesMultiPass);
 
-  let effectiveFps = probedFps;
-  try {
-    effectiveFps = resolveVideoFps(settings, probedFps) ?? probedFps;
-  } catch {
-    // Keep probed fps while custom fps is partially typed.
-  }
+  const effectiveFps = resolveVideoFps(settings, probedFps, false) ?? probedFps;
 
   const audioKbps = resolveAudioBudgetKbps(settings, containerName, {
     originalContainer,
@@ -301,29 +274,19 @@ const TargetSizeSettings = ({
       })
     : null;
 
+  const applySettings = (patch: Partial<FormatSettings>) => {
+    const setUntyped = set as (key: keyof FormatSettings, value: FormatSettings[keyof FormatSettings]) => void;
+    for (const [key, value] of Object.entries(patch) as [keyof FormatSettings, FormatSettings[keyof FormatSettings] | undefined][]) {
+      if (value !== undefined) setUntyped(key, value);
+    }
+  };
+
   /**
    * Reset budget-derived overrides so editing Target Size or Size Unit immediately
    * recalculates the optimal rate-control & VBV parameters that fit within the new cap.
    */
-  const clearBudgetOverrides = () => {
-    set('videoTargetHeadroom', '');
-    set('videoTargetBitrate', '');
-    set('videoTargetMaxrate', '');
-    set('videoTargetBufsize', '');
-    set('videoTargetFsMb', '');
-  };
-
-  const resetRateControlDefaults = () => {
-    clearBudgetOverrides();
-    set('videoTargetVbvInitEnabled', false);
-    set('videoTargetVbvInit', '');
-    set('videoTargetRcLookaheadEnabled', false);
-    set('videoTargetRcLookahead', '');
-    set('videoTargetQcompEnabled', false);
-    set('videoTargetQcomp', '');
-    set('videoTargetGopEnabled', false);
-    set('videoTargetGop', '');
-  };
+  const clearBudgetOverrides = () => applySettings(TARGET_SIZE_BUDGET_RESET);
+  const resetRateControlDefaults = () => applySettings(TARGET_SIZE_RATE_CONTROL_RESET);
 
   const primaryVideoKbps = params
     ? (methodInfo.usesVbv ? params.maxrateKbps : params.videoBitrateKbps)
@@ -398,7 +361,6 @@ const TargetSizeSettings = ({
             set('videoTargetUnit', value as TargetSizeUnit);
             clearBudgetOverrides();
           }}
-          fullWidth
           options={[
             ['decimal', 'Decimal MB (M = 8000 — Discord / web)'],
             ['binary', 'Binary MiB (M = 8388.6 — Windows)'],
@@ -624,23 +586,21 @@ const TargetSizeSettings = ({
               />
             )}
 
-            {caps.supportsGop && (
-              <AutoNumberField
-                id="target_gop"
-                label="Keyframe interval -g (frames)"
-                override={settings.videoTargetGop}
-                computedDefault={params.defaultGop}
-                onChange={v => set('videoTargetGop', v)}
-                min="1"
-                step="10"
-                enabled={settings.videoTargetGopEnabled}
-                onToggleEnabled={enabled => set('videoTargetGopEnabled', enabled)}
-                disabledText="FFmpeg default (-g omitted)"
-                helperText={settings.videoTargetGopEnabled
-                  ? `Defaults to ${encoderName}'s native ${params.defaultGop} frames; 240–300 frames is typical for VOD.`
-                  : `Omitted by default so FFmpeg uses ${encoderName}'s native GOP (${params.defaultGop} frames).`}
-              />
-            )}
+            <AutoNumberField
+              id="target_gop"
+              label="Keyframe interval -g (frames)"
+              override={settings.videoTargetGop}
+              computedDefault={params.defaultGop}
+              onChange={v => set('videoTargetGop', v)}
+              min="1"
+              step="10"
+              enabled={settings.videoTargetGopEnabled}
+              onToggleEnabled={enabled => set('videoTargetGopEnabled', enabled)}
+              disabledText="FFmpeg default (-g omitted)"
+              helperText={settings.videoTargetGopEnabled
+                ? `Defaults to ${encoderName}'s native ${params.defaultGop} frames; 240–300 frames is typical for VOD.`
+                : `Omitted by default so FFmpeg uses ${encoderName}'s native GOP (${params.defaultGop} frames).`}
+            />
           </div>
 
           {advice && <SettingNote>{advice}</SettingNote>}

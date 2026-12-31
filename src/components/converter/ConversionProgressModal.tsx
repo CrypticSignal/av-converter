@@ -179,7 +179,7 @@ const ConversionProgressModal = ({
                 {(progress.elapsed !== undefined || progress.speed !== undefined || progress.eta !== undefined) && (
                   <div className="mt-2.5 flex flex-wrap gap-x-4 gap-y-1">
                     {progress.elapsed !== undefined && <Stat label="Elapsed" value={formatDuration(Math.floor(progress.elapsed))} />}
-                    {progress.speed !== undefined && <Stat label="Speed" value={String(progress.speed)} />}
+                    {progress.speed !== undefined && <Stat label="Speed" value={progress.speed} />}
                     {progress.eta !== undefined && <Stat label="ETA" value={formatDuration(Math.ceil(progress.eta))} />}
                   </div>
                 )}

@@ -13,6 +13,7 @@ import {
   mountDiskOutput,
   mountInputFile,
   parseFFmpegDuration,
+  STORAGE_FULL,
   withFallbackMimeType,
 } from './ffmpegFs';
 import { videoThreadArgs } from './manualCommand';
@@ -23,7 +24,6 @@ import { nonnegative } from '../utils/progress';
 const PREVIEW_INPUT_DIR = '/preview-in';
 const PREVIEW_OUTPUT_DIR = '/preview-out';
 const PREVIEW_FILENAME = 'preview.mp4';
-const STORAGE_FULL = /No space left on device/i;
 
 /**
  * How long a multi-threaded preview encode may go without any FFmpeg log or progress event before

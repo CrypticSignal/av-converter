@@ -16,7 +16,9 @@ import {
   type Trim,
 } from './createFFmpegArgs';
 import {
+  estimateEncodedAudioBps,
   estimateTargetSizeBytes,
+  FALLBACK_AUDIO_BPS,
   resolveAudioBudgetKbps,
   resolveTargetSizeParams,
   typicalContainerOverhead,
@@ -47,45 +49,11 @@ export interface EstimateInput {
   rotate?: number;
 }
 
-const MP3_VBR_KBPS = [245, 225, 190, 175, 165, 130, 115, 100, 85, 65];
-const FALLBACK_AUDIO_BPS = 160_000;
-
-/** Approximate bytes per second for one encoded audio track (shared by Audio mode and Video mode). */
 const encodedAudioBytesPerSec = (
   format: string | undefined,
   args: readonly string[] | undefined,
   settings: FormatSettings,
-): number => {
-  if (format === 'WAV' || format === 'PCM') {
-    const bitDepth = Number(settings.wavBitDepth) || 16;
-    // Stereo 44.1 kHz PCM baseline.
-    return 44_100 * 2 * (bitDepth / 8);
-  }
-  if (format === 'FLAC' || format === 'ALAC' || format === 'CAF') return 95_000;
-  if (format === 'MKA') return 24_000;
-  if (format === 'MP3' && settings.mp3EncodingType === 'vbr') {
-    return ((MP3_VBR_KBPS[Number(settings.mp3VbrSetting)] ?? 190) * 1000) / 8;
-  }
-  if (format === 'Vorbis' && settings.vorbisEncodingType === 'vbr') {
-    return ((64 + (Number(settings.vorbisQuality) || 6) * 24) * 1000) / 8;
-  }
-  if (args) {
-    const bitrateIdx = args.indexOf('-b:a');
-    const match = bitrateIdx !== -1 ? args[bitrateIdx + 1]?.match(/^(\d+)k$/i) : null;
-    if (match) return (Number(match[1]) * 1000) / 8;
-    // Fixed-audio containers (e.g. DV/MXF 16-bit 48 kHz PCM, AMV IMA ADPCM, RoQ DPCM).
-    const codecIdx = args.indexOf('-c:a');
-    const audioCodec = codecIdx !== -1 ? args[codecIdx + 1] : '';
-    if (audioCodec === 'pcm_s16le') {
-      const arIdx = args.indexOf('-ar');
-      const rate = arIdx !== -1 ? (Number(args[arIdx + 1]) || 48_000) : 48_000;
-      return rate * 2 * 2;
-    }
-    if (audioCodec === 'adpcm_ima_amv') return (88 * 1000) / 8;
-    if (audioCodec === 'roq_dpcm') return (352 * 1000) / 8;
-  }
-  return FALLBACK_AUDIO_BPS / 8;
-};
+): number => estimateEncodedAudioBps(format, args, settings) / 8;
 
 /** Resolve output pixel dimensions after rotate, crop, and width/height scaling. */
 const resolveOutputDimensions = (
@@ -118,20 +86,12 @@ const resolveOutputDimensions = (
   return { width: curW, height: curH };
 };
 
-interface VideoAudioEstimateOptions {
-  originalContainer?: OriginalContainer;
-  hasAudioStream?: boolean;
-  audioBitrate?: number;
-  outputAudioTracks?: number;
-}
-
 /** Estimate audio track bytes inside a Video output. */
 const estimateVideoAudioBytes = (
-  settings: FormatSettings,
+  input: Pick<EstimateInput, 'settings' | 'originalContainer' | 'hasAudioStream' | 'audioBitrate' | 'outputAudioTracks'>,
   clipDuration: number,
-  options: VideoAudioEstimateOptions = {},
 ): number => {
-  const { originalContainer, hasAudioStream, audioBitrate, outputAudioTracks = 1 } = options;
+  const { settings, originalContainer, hasAudioStream, audioBitrate, outputAudioTracks = 1 } = input;
   if (hasAudioStream === false || !videoHasAudio(settings, originalContainer)) return 0;
   const dur = Math.max(clipDuration, 0.5);
   const tracks = Math.max(1, outputAudioTracks);
@@ -165,17 +125,33 @@ const CODEC_CRF: Record<string, { value: (s: FormatSettings) => number; ref: num
   libvpx: { value: s => Number(s.vp8Crf) || 10, ref: 10, factor: 1.18 },
 };
 
+/** Shared duration, audio, resolution, and frame-rate scaling factors for video size estimation. */
+const computeVideoFactors = (input: EstimateInput) => {
+  const { fileSize, settings, duration = 0, width, height, fps, trim, crop, rotate } = input;
+  const fullDur = Math.max(duration, 0);
+  const clipDur = trim && trim.end > trim.start ? Math.max(0.1, trim.end - trim.start) : fullDur;
+  const durRatio = fullDur > 0 ? Math.min(1, clipDur / fullDur) : 1;
+  const inputAudioBytes = resolveInputAudioBytes(input, clipDur, durRatio);
+  const baseVideoBytes = inputAudioBytes !== undefined
+    ? Math.max(fileSize * durRatio - inputAudioBytes, 1024)
+    : Math.max(fileSize * durRatio * 0.88, 1024);
+  const outDims = resolveOutputDimensions(settings, width, height, crop, rotate);
+  const areaRatio = outDims && width && height
+    ? Math.min(4, (outDims.width * outDims.height) / (width * height))
+    : 1;
+  const targetFps = resolveVideoFps(settings, fps, false);
+  const fpsRatio = targetFps && fps && fps > 0 ? Math.min(2, targetFps / fps) : 1;
+  const audioBytes = clipDur > 0 ? estimateVideoAudioBytes(input, clipDur) : 0;
+  return { clipDur, durRatio, inputAudioBytes, baseVideoBytes, outDims, areaRatio, targetFps, fpsRatio, audioBytes };
+};
+
 /**
  * Rough estimate of the converted file's size in bytes, so the user gets immediate feedback
  * as they adjust quality, bitrate, resolution, FPS, or trim before running FFmpeg.
  */
 export const estimateOutputBytes = (input: EstimateInput): number | null => {
-  const { fileSize, codec, settings, hasVideoStream, isImageInput, duration = 0, width, height, fps, trim, crop, rotate } = input;
+  const { fileSize, codec, settings, hasVideoStream, isImageInput, duration = 0, width, height, fps, crop, rotate } = input;
   if (fileSize <= 0 && duration <= 0) return null;
-
-  const fullDur = Math.max(duration, 0);
-  const clipDur = trim && trim.end > trim.start ? Math.max(0.1, trim.end - trim.start) : fullDur;
-  const durRatio = fullDur > 0 ? Math.min(1, clipDur / fullDur) : 1;
 
   // Image output (still conversion or single-frame capture).
   if (settings.outputType === 'image') {
@@ -189,7 +165,17 @@ export const estimateOutputBytes = (input: EstimateInput): number | null => {
     return Math.max(2048, Math.round(pixels * bpp * qFactor));
   }
 
-  const inputAudioBytes = resolveInputAudioBytes(input, clipDur, durRatio);
+  const {
+    clipDur,
+    durRatio,
+    inputAudioBytes,
+    baseVideoBytes,
+    outDims,
+    areaRatio,
+    targetFps,
+    fpsRatio,
+    audioBytes,
+  } = computeVideoFactors(input);
 
   // Audio output (optionally keeping the input's video stream).
   if (settings.outputType === 'audio') {
@@ -201,36 +187,30 @@ export const estimateOutputBytes = (input: EstimateInput): number | null => {
     if (clipDur <= 0) {
       return keepsVideo && fileSize > 0 ? Math.round(fileSize * durRatio) : null;
     }
-    const audioBytes = Math.round(encodedAudioBytesPerSec(codec, format.args(settings), settings) * Math.max(clipDur, 0.5));
+    const encodedAudioBytes = Math.round(encodedAudioBytesPerSec(codec, format.args(settings), settings) * Math.max(clipDur, 0.5));
     if (keepsVideo && fileSize > 0) {
       const videoBytes = inputAudioBytes !== undefined
         ? Math.max(0, fileSize * durRatio - inputAudioBytes)
         : fileSize * 0.85 * durRatio;
-      return Math.max(audioBytes, Math.round(videoBytes) + audioBytes);
+      return Math.max(encodedAudioBytes, Math.round(videoBytes) + encodedAudioBytes);
     }
-    return Math.max(1024, audioBytes);
+    return Math.max(1024, encodedAudioBytes);
   }
 
   // Video output.
   const encoderName = videoEncoderOf(settings);
   const encoder = VIDEO_ENCODERS[encoderName];
-  const audioOptions: VideoAudioEstimateOptions = {
-    originalContainer: input.originalContainer,
-    hasAudioStream: input.hasAudioStream,
-    audioBitrate: input.audioBitrate,
-    outputAudioTracks: input.outputAudioTracks,
-  };
+  const containerName = videoContainerOf(settings, input.originalContainer);
 
   if (encoderName === 'copy') {
     if (fileSize <= 0) return null;
     const clipInputBytes = fileSize * durRatio;
     if (clipDur <= 0) return Math.max(1024, Math.round(clipInputBytes));
-    const audioBytes = estimateVideoAudioBytes(settings, clipDur, audioOptions);
     if (inputAudioBytes !== undefined) {
       const videoBytes = Math.max(0, clipInputBytes - inputAudioBytes);
       return Math.max(1024, Math.round(videoBytes + audioBytes));
     }
-    const container = CONTAINERS[videoContainerOf(settings, input.originalContainer)];
+    const container = CONTAINERS[containerName];
     if (settings.videoAudio === 'copy' && !container.noAudioCopy && videoHasAudio(settings, input.originalContainer)) {
       return Math.max(1024, Math.round(clipInputBytes));
     }
@@ -240,19 +220,6 @@ export const estimateOutputBytes = (input: EstimateInput): number | null => {
     return Math.max(1024, Math.round(clipInputBytes - fallbackInputAudio + audioBytes));
   }
 
-  const outDims = resolveOutputDimensions(settings, width, height, crop, rotate);
-  const areaRatio = outDims && width && height
-    ? Math.min(4, (outDims.width * outDims.height) / (width * height))
-    : 1;
-
-  let targetFps: number | undefined;
-  try {
-    targetFps = resolveVideoFps(settings, fps);
-  } catch {
-    targetFps = undefined;
-  }
-  const fpsRatio = targetFps && fps && fps > 0 ? Math.min(2, targetFps / fps) : 1;
-
   if (encoderName === 'gif') {
     const w = outDims?.width ?? 480;
     const h = outDims?.height ?? Math.round(w * 0.6);
@@ -260,16 +227,11 @@ export const estimateOutputBytes = (input: EstimateInput): number | null => {
     return Math.max(2048, Math.round(w * h * gifFps * Math.max(clipDur, 0.5) * 0.14));
   }
 
-  const audioBytes = clipDur > 0 ? estimateVideoAudioBytes(settings, clipDur, audioOptions) : 0;
-  const containerName = videoContainerOf(settings, input.originalContainer);
-
   if (encoder.supportsTargetSize && settings.videoQualityMode === 'size') {
     const targetMb = Number(settings.videoTargetMb);
     if (!Number.isFinite(targetMb) || targetMb <= 0) return null;
     const { bytesPerMb } = unitFactors(settings.videoTargetUnit === 'binary' ? 'binary' : 'decimal');
-    if (clipDur <= 0) {
-      return Math.round(targetMb * bytesPerMb);
-    }
+    if (clipDur <= 0) return Math.round(targetMb * bytesPerMb);
     const audioKbps = resolveAudioBudgetKbps(settings, containerName, {
       originalContainer: input.originalContainer,
       hasAudioStream: input.hasAudioStream,
@@ -286,7 +248,6 @@ export const estimateOutputBytes = (input: EstimateInput): number | null => {
       fps: targetFps ?? fps,
     });
     if (!params) return null;
-
     const targetAudioBytes = Math.round((audioKbps * 1000 * Math.max(clipDur, 0.1)) / 8);
     return estimateTargetSizeBytes(params, clipDur, targetAudioBytes, containerName);
   }
@@ -301,9 +262,6 @@ export const estimateOutputBytes = (input: EstimateInput): number | null => {
   }
 
   if (fileSize <= 0) return null;
-  const baseVideoBytes = inputAudioBytes !== undefined
-    ? Math.max(fileSize * durRatio - inputAudioBytes, 1024)
-    : Math.max(fileSize * durRatio * 0.88, 1024);
 
   const crfSpec = CODEC_CRF[encoderName];
   if (crfSpec) {
@@ -333,32 +291,13 @@ export const estimateOutputBytes = (input: EstimateInput): number | null => {
  * shown as secondary context alongside the VBV / bitrate cap in CRF-based target-size methods.
  */
 export const estimateUnconstrainedCrfBytes = (input: EstimateInput): number | null => {
-  const { fileSize, settings, duration = 0, width, height, fps, trim, crop, rotate } = input;
+  const { fileSize, settings } = input;
   if (settings.outputType !== 'video' || fileSize <= 0) return null;
   const encoderName = videoEncoderOf(settings);
   const crfSpec = CODEC_CRF[encoderName];
   if (!crfSpec) return null;
 
-  const fullDur = Math.max(duration, 0);
-  const clipDur = trim && trim.end > trim.start ? Math.max(0.1, trim.end - trim.start) : fullDur;
-  const durRatio = fullDur > 0 ? Math.min(1, clipDur / fullDur) : 1;
-  const inputAudioBytes = resolveInputAudioBytes(input, clipDur, durRatio);
-  const baseVideoBytes = inputAudioBytes !== undefined
-    ? Math.max(fileSize * durRatio - inputAudioBytes, 1024)
-    : Math.max(fileSize * durRatio * 0.88, 1024);
-
-  const outDims = resolveOutputDimensions(settings, width, height, crop, rotate);
-  const areaRatio = outDims && width && height
-    ? Math.min(4, (outDims.width * outDims.height) / (width * height))
-    : 1;
-
-  let targetFps: number | undefined;
-  try {
-    targetFps = resolveVideoFps(settings, fps);
-  } catch {
-    targetFps = undefined;
-  }
-  const fpsRatio = targetFps && fps && fps > 0 ? Math.min(2, targetFps / fps) : 1;
+  const { baseVideoBytes, areaRatio, fpsRatio, audioBytes } = computeVideoFactors(input);
   const crfFactor = 2 ** ((crfSpec.ref - crfSpec.value(settings)) / 6);
 
   const gopValue = settings.videoTargetGopEnabled ? Number(settings.videoTargetGop) : NaN;
@@ -371,12 +310,6 @@ export const estimateUnconstrainedCrfBytes = (input: EstimateInput): number | nu
     : 1;
 
   const videoBytes = Math.max(1024, Math.round(baseVideoBytes * areaRatio * fpsRatio * crfFactor * crfSpec.factor * gopFactor));
-  const audioBytes = clipDur > 0 ? estimateVideoAudioBytes(settings, clipDur, {
-    originalContainer: input.originalContainer,
-    hasAudioStream: input.hasAudioStream,
-    audioBitrate: input.audioBitrate,
-    outputAudioTracks: input.outputAudioTracks,
-  }) : 0;
   const containerName = videoContainerOf(settings, input.originalContainer);
   const overhead = 1 + typicalContainerOverhead(containerName);
   return Math.max(2048, Math.round((videoBytes + audioBytes) * overhead));

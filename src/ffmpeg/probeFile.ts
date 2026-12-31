@@ -6,22 +6,11 @@ import {
   estimateBitrateFromPackets,
   inferCodecBitrateMode,
   parsePacketsCompact,
+  positive,
   type BitrateMode,
-  type PacketSample,
 } from './bitrateMode';
 import { loadFFmpeg } from './convertFile';
 import { mountInputFile } from './ffmpegFs';
-
-export {
-  classifyStreamBitrateMode,
-  detectMp3HeaderBitrateMode,
-  detectX26xBitrateMode,
-  estimateBitrateFromPackets,
-  inferCodecBitrateMode,
-  parsePacketsCompact,
-  type BitrateMode,
-  type PacketSample,
-};
 
 // Separate from the conversion's /input, so a probe never touches a conversion's files.
 const PROBE_DIR = '/probe';
@@ -109,11 +98,6 @@ const STILL_IMAGE_FORMATS = new Set([
 const isStillImageFormat = (formatName: unknown): boolean => {
   if (typeof formatName !== 'string') return false;
   return formatName.split(',').some(name => STILL_IMAGE_FORMATS.has(name) || name.endsWith('_pipe'));
-};
-
-const positive = (value: unknown): number | undefined => {
-  const number = Number(value);
-  return Number.isFinite(number) && number > 0 ? number : undefined;
 };
 
 /** Parse an ffprobe rational frame rate such as "30000/1001" into rounded FPS. */

@@ -65,14 +65,29 @@ const FileInput: React.FC<FileInputProps> = ({
 }) => {
   const [dragging, setDragging] = useState(false);
 
-  const onDrop = (e: React.DragEvent) => {
-    e.preventDefault();
-    setDragging(false);
-    // A disabled fieldset blocks native controls, but drag events still fire.
-    // Ignore dropped files too so the visible input cannot change mid-conversion.
-    if (disabled) return;
-    const file = e.dataTransfer.files[0];
-    if (file) onFile(file);
+  const dropZoneProps = {
+    "data-testid": "file-drop-zone",
+    onDragOver: (e: React.DragEvent) => {
+      e.preventDefault();
+      e.dataTransfer.dropEffect = disabled ? "none" : "copy";
+    },
+    onDragEnter: (e: React.DragEvent) => {
+      e.preventDefault();
+      setDragging(!disabled);
+    },
+    onDragLeave: (e: React.DragEvent) => {
+      // Ignore leaving into a child element; only clear when the pointer leaves the zone.
+      if (!e.currentTarget.contains(e.relatedTarget as Node | null)) setDragging(false);
+    },
+    onDrop: (e: React.DragEvent) => {
+      e.preventDefault();
+      setDragging(false);
+      // A disabled fieldset blocks native controls, but drag events still fire.
+      // Ignore dropped files too so the visible input cannot change mid-conversion.
+      if (disabled) return;
+      const file = e.dataTransfer.files[0];
+      if (file) onFile(file);
+    },
   };
 
   const fileInputEl = (
@@ -94,13 +109,7 @@ const FileInput: React.FC<FileInputProps> = ({
     const badge = MEDIA_BADGE_STYLES[mediaKind];
     return (
       <div
-        data-testid="file-drop-zone"
-        onDragOver={e => { e.preventDefault(); e.dataTransfer.dropEffect = disabled ? "none" : "copy"; }}
-        onDragEnter={e => { e.preventDefault(); setDragging(!disabled); }}
-        onDragLeave={e => {
-          if (!e.currentTarget.contains(e.relatedTarget as Node | null)) setDragging(false);
-        }}
-        onDrop={onDrop}
+        {...dropZoneProps}
         className={`relative flex items-center justify-between gap-3 rounded-xl border px-3 py-2.5 text-left transition-all ${
           dragging
             ? "border-dashed border-accent-bright bg-accent/12 ring-2 ring-accent-bright/20"
@@ -144,14 +153,7 @@ const FileInput: React.FC<FileInputProps> = ({
   // Empty state: inviting dashed dropzone.
   return (
     <div
-      data-testid="file-drop-zone"
-      onDragOver={e => { e.preventDefault(); e.dataTransfer.dropEffect = disabled ? "none" : "copy"; }}
-      onDragEnter={e => { e.preventDefault(); setDragging(!disabled); }}
-      onDragLeave={e => {
-        // Ignore leaving into a child element; only clear when the pointer leaves the zone.
-        if (!e.currentTarget.contains(e.relatedTarget as Node | null)) setDragging(false);
-      }}
-      onDrop={onDrop}
+      {...dropZoneProps}
       className={`group relative flex w-full flex-col items-center justify-center rounded-xl border border-dashed px-4 py-7 sm:py-9 text-center transition-all duration-150 ${
         dragging
           ? "border-accent-bright bg-accent/12 ring-2 ring-accent-bright/20"

@@ -19,6 +19,8 @@ import {
   mountDiskOutput,
   mountInputFile,
   parseFFmpegDuration,
+  STORAGE_FULL,
+  supportsCooperativeAbort,
   withFallbackMimeType,
 } from './ffmpegFs';
 import { mimeTypeFor } from '../utils/mimeType';
@@ -38,9 +40,6 @@ const OUTPUT_DIR = '/output';
 const ERROR_PATTERN = /error|invalid|unsupported|unknown|not found|no such|could not|unable|cannot|failed/i;
 // How browsers and FFmpeg's WebAssembly runtime report running out of memory.
 const OUT_OF_MEMORY = /out of memory|allocation failed|Cannot enlarge memory|Aborted\(OOM\)|Invalid typed array length|Array buffer allocation/i;
-// How FFmpeg reports that a write failed for lack of space: the site's storage allowance ran out
-// while the converted file was being written to disk (see diskFileSystem.ts).
-const STORAGE_FULL = /No space left on device/i;
 // Errors caused by network / asset fetch failures rather than a core failing to initialize.
 const FETCH_FAILURE = /failed to fetch|networkerror|load failed|dynamically imported module|http error|404|502|503/i;
 /**
@@ -95,7 +94,7 @@ const loadedCore = new WeakMap<FFmpeg, CoreKind>();
  * memory it reserves.
  */
 export const canUseThreads = (): boolean =>
-  !threadsFailed && globalThis.crossOriginIsolated === true && typeof SharedArrayBuffer !== 'undefined';
+  !threadsFailed && supportsCooperativeAbort();
 
 /**
  * Whether this browser supports WebAssembly JSPI (`WebAssembly.Suspending`), which lets the
@@ -507,19 +506,24 @@ const convertOnce = async (ffmpeg: FFmpeg, job: ConversionJob, onDisk: boolean, 
       : 'Converting';
     onAlert('info', baseInfoAlert);
 
-    let result: { outputFile: File; storageFolder?: string[] };
-
-    if (multiPass?.kind === 'two-pass') {
-      await execPass(multiPass.pass1Args, 'Converting (Pass 1/2)');
+    // Write output to OPFS on disk when available (so large outputs stay out of memory),
+    // falling back to MEMFS when private storage is unavailable.
+    const runSinglePass = async (args: string[], execStage: string, collectStage = 'Preparing output') => {
       const outputPath = await prepareOutputTarget();
-      await execPass(multiPass.pass2Args, 'Converting (Pass 2/2)', outputPath);
-      report({ stage: 'Preparing output' });
-      result = await collectOutput();
+      await execPass(args, execStage, outputPath);
+      report({ stage: collectStage });
+      return collectOutput();
+    };
+    const runTwoPass = async (pass1Args: string[], pass2Args: string[], labelPrefix = '') => {
+      await execPass(pass1Args, `Converting (${labelPrefix}Pass 1/2)`);
+      return runSinglePass(pass2Args, `Converting (${labelPrefix}Pass 2/2)`);
+    };
+
+    let result: { outputFile: File; storageFolder?: string[] };
+    if (multiPass?.kind === 'two-pass') {
+      result = await runTwoPass(multiPass.pass1Args, multiPass.pass2Args);
     } else if (multiPass?.kind === 'crf-then-two-pass') {
-      const crfOutputPath = await prepareOutputTarget();
-      await execPass(multiPass.crfArgs, 'Converting (CRF pass)', crfOutputPath);
-      report({ stage: 'Checking CRF output size' });
-      const crfResult = await collectOutput();
+      const crfResult = await runSinglePass(multiPass.crfArgs, 'Converting (CRF pass)', 'Checking CRF output size');
       if (crfResult.outputFile.size <= multiPass.maxBytes) {
         onLog(`CRF encode (${formatBytes(crfResult.outputFile.size)}) fits within target cap (${formatBytes(multiPass.maxBytes)}) — keeping CRF output.`);
         result = crfResult;
@@ -528,21 +532,10 @@ const convertOnce = async (ffmpeg: FFmpeg, job: ConversionJob, onDisk: boolean, 
         onAlert('info', 'CRF output exceeded target size — running 2-pass ABR fallback...');
         if (crfResult.storageFolder) void discardOutput(crfResult.storageFolder);
         await cleanPassLogs();
-        await execPass(multiPass.pass1Args, 'Converting (Fallback Pass 1/2)');
-        const fallbackOutputPath = await prepareOutputTarget();
-        await execPass(multiPass.pass2Args, 'Converting (Fallback Pass 2/2)', fallbackOutputPath);
-        report({ stage: 'Preparing output' });
-        result = await collectOutput();
+        result = await runTwoPass(multiPass.pass1Args, multiPass.pass2Args, 'Fallback ');
       }
     } else {
-      // Have FFmpeg write the output to disk, in the browser's private storage, where it can. The
-      // output then never has to fit in memory, however large it is. Our worker opens the file
-      // and mounts a folder holding it (see ffmpegWorker.ts). Where the browser can't (some
-      // private windows, older browsers), FFmpeg writes it to its own memory, as it always did.
-      const outputPath = await prepareOutputTarget();
-      await execPass(ffmpegArgs, 'Converting', outputPath);
-      report({ stage: 'Preparing output' });
-      result = await collectOutput();
+      result = await runSinglePass(ffmpegArgs, 'Converting');
     }
 
     const { outputFile, storageFolder } = result;

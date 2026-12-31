@@ -10,6 +10,9 @@ import { discardOutput, prepareOutputFolder } from './outputStorage';
 /** FFFSType.WORKERFS; the package's runtime exports are stubbed outside browsers. */
 export const WORKERFS = 'WORKERFS' as FFFSType;
 
+/** How FFmpeg reports that a write failed for lack of space (OPFS quota exceeded; see diskFileSystem.ts). */
+export const STORAGE_FULL = /No space left on device/i;
+
 /** Whether the browser supports cooperative AbortSignal cancellation of FFmpeg WASM calls. */
 export const supportsCooperativeAbort = (): boolean =>
   globalThis.crossOriginIsolated === true && typeof SharedArrayBuffer !== 'undefined';

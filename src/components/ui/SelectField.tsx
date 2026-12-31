@@ -6,8 +6,6 @@ export interface SelectFieldProps {
   /** [value, label] pairs, or [value, label, group] to show the option under a group heading. */
   options: readonly (readonly [string, string] | readonly [string, string, string])[];
   helperText?: React.ReactNode;
-  /** Kept for compatibility; selects now fill their container cleanly by default. */
-  fullWidth?: boolean;
   disabled?: boolean;
   className?: string;
 }

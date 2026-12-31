@@ -175,7 +175,7 @@ export default function DownloadPage() {
         <TextField name="url" label="Video URL" type="url" required value={videoUrl}
           disabled={isDownloading} onChange={event => setVideoUrl(event.target.value)}
           placeholder="https://www.youtube.com/watch?v=..." maxLength={2048} />
-        {videoUrl.trim() && <SelectField id="format" label="Download type" value={downloadType} fullWidth
+        {videoUrl.trim() && <SelectField id="format" label="Download type" value={downloadType}
           disabled={isDownloading} onChange={setDownloadType}
           helperText={DOWNLOAD_TYPES.find(type => type.value === downloadType)?.description}
           options={DOWNLOAD_TYPES.map(type => [type.value, type.label] as const)} />}

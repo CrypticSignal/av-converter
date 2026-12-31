@@ -1,4 +1,4 @@
-import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
+import { afterEach, beforeAll, beforeEach, describe, expect, it, vi } from 'vitest';
 import type { FFmpeg } from '@ffmpeg/ffmpeg';
 import { downloadFile } from '../utils/downloadFile';
 import { discardOutput, prepareOutputFolder, storedOutput } from './outputStorage';
@@ -110,6 +110,11 @@ const importFresh = async () => {
   vi.resetModules();
   return import('./convertFile');
 };
+
+// Prime Vite's ?url/?worker transform for the vendored WASM cores once outside per-test timeouts.
+beforeAll(async () => {
+  await import('./convertFile');
+}, 15_000);
 
 beforeEach(() => {
   vi.stubGlobal('crossOriginIsolated', true);
