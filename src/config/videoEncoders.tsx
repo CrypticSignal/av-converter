@@ -210,7 +210,13 @@ export const VIDEO_ENCODERS: Record<string, VideoEncoder> = {
   copy: {
     label: 'Copy video (remux — no re-encoding)',
     group: 'Popular',
-    containers: ['mkv', 'mp4', 'mov', 'webm', 'avi', 'ts', 'flv', 'nut'],
+    // Popular containers first (MKV is the fallback for unknown/unremuxable inputs), followed by
+    // all other containers FFmpeg's WASM core can stream-copy into (a64 has no demuxer; webp
+    // rejects -c:v copy).
+    containers: [
+      'mkv', 'mp4', 'mov', 'webm', 'avi', 'ts', 'flv', 'nut',
+      'wmv', 'mpg', 'ogv', '3gp', 'mxf', 'dv', 'rm', 'amv', 'roq', 'gif', 'apng',
+    ],
     note: 'Copies the video stream unchanged — very fast and lossless. Fails if the chosen container cannot hold the input\'s video codec. Crop, rotate, resize, and frame rate require re-encoding.',
   },
   libx264: {
