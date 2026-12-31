@@ -306,10 +306,24 @@ describe('video encoders', () => {
     expect(videoContainerOf({ ...base, videoEncoder: 'gif' }, 'unknown')).toBe('gif');
     // VP8 cannot be written to MP4, so it falls back to its default (WebM).
     expect(videoContainerOf({ ...base, videoEncoder: 'libvpx' }, 'mp4')).toBe('webm');
-    // Copy video falls back to MKV for unsupported, unknown, or absent input containers.
-    expect(videoContainerOf({ ...base, videoEncoder: 'copy' }, 'wmv')).toBe('mkv');
+    // Copy video keeps remuxable original containers (including WMV/ASF, MPG, OGV, etc.) and falls
+    // back to MKV only for non-remuxable, unknown, or absent input containers.
+    for (const remuxable of ['wmv', 'mpg', 'ogv', '3gp', 'mxf', 'dv', 'rm', 'amv', 'roq', 'gif', 'apng'] as const) {
+      expect(videoContainerOf({ ...base, videoEncoder: 'copy' }, remuxable)).toBe(remuxable);
+      expect(usesOriginalContainer({ ...base, videoEncoder: 'copy' }, remuxable)).toBe(true);
+    }
+    expect(videoContainerOf({ ...base, videoEncoder: 'copy' }, 'webp')).toBe('mkv');
+    expect(videoContainerOf({ ...base, videoEncoder: 'copy' }, 'a64')).toBe('mkv');
     expect(videoContainerOf({ ...base, videoEncoder: 'copy' }, 'unknown')).toBe('mkv');
     expect(videoContainerOf({ ...base, videoEncoder: 'copy' }, undefined)).toBe('mkv');
+    // Explicit manual container selections are preserved when switching to Copy video.
+    expect(videoContainerOf({ ...base, videoEncoder: 'copy', videoContainer: 'mkv' }, 'wmv')).toBe('mkv');
+    expect(defaultVideoAudioOf({ ...base, videoEncoder: 'copy' }, 'wmv')).toBe('copy');
+    expect(createVideoArgs('clip.wmv', { ...base, videoEncoder: 'copy', videoAudio: 'copy' }, 'out', 0).outputFilename)
+      .toBe('out.wmv');
+    const copyAsfRes = createVideoArgs('clip.asf', { ...base, videoEncoder: 'copy', videoAudio: 'copy' }, 'out', 0);
+    expect(copyAsfRes.outputFilename).toBe('out.asf');
+    expect(copyAsfRes.ffmpegArgs.slice(-3)).toEqual(['-f', 'asf', 'out.asf']);
 
     expect(createVideoArgs('clip.MOV', { ...base, videoEncoder: 'libx264' }, 'out', 0).outputFilename).toBe('out.mov');
     // Aliased extensions keep the original extension and pass an explicit -f <muxer>.
