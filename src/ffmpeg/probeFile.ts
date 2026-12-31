@@ -61,8 +61,17 @@ export interface MediaInfo {
 
 /** A random-access IDR / sync keyframe in the first video stream (V:0). */
 export interface Keyframe {
-  /** Timestamp in seconds relative to format start_time (matching FFmpeg -ss and HTMLVideoElement.currentTime). */
+  /**
+   * Timestamp in seconds relative to format start_time (matching FFmpeg -ss and HTMLVideoElement.currentTime).
+   * Floored to microseconds (<= true PTS) so re-encoding with FFmpeg's `accurate_seek` keeps this frame.
+   */
   time: number;
+  /**
+   * Microsecond ceiling (>= true PTS) when the exact rational timestamp is not a whole microsecond
+   * (e.g. 43/30 -> time 1.433333, copySeekTime 1.433334). Used for stream-copy `-ss` so FFmpeg's
+   * backward keyframe seek (`AVSEEK_FLAG_BACKWARD`) never lands on the preceding GOP.
+   */
+  copySeekTime?: number;
   /** 0-based packet index in V:0 (decode order), used to compute exact -frames:v counts for stream copy. */
   packetIndex: number;
 }
@@ -197,16 +206,128 @@ const parseProbeDetails = (json: string): {
 /** Turn ffprobe's JSON output into the details shown on the page. */
 export const parseProbeOutput = (json: string): MediaInfo => parseProbeDetails(json).info;
 
+interface RationalTimeBase {
+  num: bigint;
+  den: bigint;
+}
+
+interface RawKeyframePacket {
+  /** Exact integer PTS (or DTS fallback) in stream time_base ticks, if reported by ffprobe. */
+  rawTicks: bigint | null;
+  /** Decimal seconds fallback (`pts_time` / `dts_time`), used only if time_base or integer ticks are absent. */
+  rawTime: number | null;
+  /** 0-based decode-order video packet index in V:0. */
+  packetIndex: number;
+}
+
+// BigInt() constructor is used instead of 0n literals because tsconfig targets ES2016.
+const ZERO = BigInt(0);
+const ONE = BigInt(1);
+const MICROS_PER_SECOND = BigInt(1_000_000);
+
+/** Parse an ffprobe rational time_base string like `"1/90000"` into positive BigInt numerator/denominator. */
+const parseTimeBase = (raw?: string): RationalTimeBase | null => {
+  const match = raw?.trim().match(/^(\d+)\/(\d+)$/);
+  if (!match) return null;
+  const num = BigInt(match[1]);
+  const den = BigInt(match[2]);
+  return num > ZERO && den > ZERO ? { num, den } : null;
+};
+
+/** Parse a signed integer packet timestamp (`pts` / `dts`) from ffprobe CSV, returning null for `"N/A"`. */
+const parseIntegerTicks = (raw?: string): bigint | null => {
+  const clean = raw?.trim();
+  return clean && /^-?\d+$/.test(clean) ? BigInt(clean) : null;
+};
+
+/** True when a raw keyframe packet has either exact integer ticks (with time_base) or a decimal fallback time. */
+const hasPacketTimestamp = (packet: RawKeyframePacket, timeBase: RationalTimeBase | null): boolean =>
+  (timeBase !== null && packet.rawTicks !== null) || packet.rawTime !== null;
+
 /**
- * Parse ffprobe CSV output from:
- * `-show_packets -show_format -show_streams -show_entries format=start_time:stream=codec_name:packet=pts_time,dts_time,flags -print_format csv`
- * Returns container-flagged keyframe packets (normalized relative to format start_time), total video packets, and codec name if present.
+ * Convert a keyframe packet's raw timestamp into microsecond-quantized seconds relative to `format.start_time`.
+ *
+ * FFmpeg's CLI `-ss` is quantized to integer microseconds (`AV_TIME_BASE = 1,000,000`), and stream copy
+ * vs. re-encoding need opposite rounding directions when a rational PTS isn't a whole microsecond
+ * (for example, frame 43 at 30 fps = 43/30 = 1.4333333... s):
+ * - Re-encoding uses `time` (floored, `<= true PTS`, e.g. `1.433333`) so FFmpeg's default `accurate_seek`
+ *   does not discard the start keyframe for having `pts < ss`.
+ * - Stream copy uses `copySeekTime` (ceiled, `>= true PTS`, e.g. `1.433334`) so `AVSEEK_FLAG_BACKWARD`
+ *   (`format.start_time + ss >= true_pts`) lands on this keyframe instead of slipping back a full GOP.
+ *
+ * When the exact rational timestamp is already a whole microsecond (e.g. `30030/24000 = 1.25125`),
+ * floor and ceiling are equal and `copySeekTime` is omitted.
  */
-export const parseKeyframesOutput = (csv: string): { keyframes: Keyframe[]; totalPackets: number; codec?: string } => {
+const resolvePacketTimestamps = (
+  packet: RawKeyframePacket,
+  formatStartTime: number,
+  formatStartTimeUs: bigint,
+  timeBase: RationalTimeBase | null,
+): { time: number; copySeekTime?: number } | null => {
+  if (timeBase && packet.rawTicks !== null) {
+    // Exact rational numerator for (rawTicks * tbNum / tbDen - formatStartTimeUs / 1e6) * 1e6,
+    // all over common denominator `timeBase.den`.
+    const num = packet.rawTicks * timeBase.num * MICROS_PER_SECOND - formatStartTimeUs * timeBase.den;
+    if (num <= ZERO) return { time: 0 };
+    const floorUs = num / timeBase.den;
+    const hasFraction = num % timeBase.den !== ZERO;
+    const time = Number(floorUs) / 1_000_000;
+    return hasFraction
+      ? { time, copySeekTime: Number(floorUs + ONE) / 1_000_000 }
+      : { time };
+  }
+  if (packet.rawTime === null) return null;
+  return { time: Math.max(0, Math.round((packet.rawTime - formatStartTime) * 1_000_000) / 1_000_000) };
+};
+
+/**
+ * Filter raw packet-order keyframes (optionally by strict IDR flags), convert timestamps, sort in
+ * presentation order, and deduplicate identical timestamps.
+ */
+const finalizeKeyframes = (
+  rawKeyframes: readonly RawKeyframePacket[],
+  formatStartTime: number,
+  timeBase: RationalTimeBase | null,
+  idrFlags?: readonly boolean[],
+): Keyframe[] => {
+  // FFmpeg's `format.start_time` is stored internally in AV_TIME_BASE (integer microseconds).
+  const formatStartTimeUs = BigInt(Math.round(formatStartTime * 1_000_000));
+  const normalized: Keyframe[] = [];
+  for (let i = 0; i < rawKeyframes.length; i++) {
+    // Apply strict IDR flags before sorting/deduplicating so indices match raw decode-order packets 1-to-1.
+    if (idrFlags && !idrFlags[i]) continue;
+    const packet = rawKeyframes[i];
+    const resolved = resolvePacketTimestamps(packet, formatStartTime, formatStartTimeUs, timeBase);
+    if (!resolved) continue;
+    normalized.push({ ...resolved, packetIndex: packet.packetIndex });
+  }
+  normalized.sort((a, b) => a.time - b.time || a.packetIndex - b.packetIndex);
+
+  const keyframes: Keyframe[] = [];
+  for (const kf of normalized) {
+    if (keyframes.length > 0 && kf.time - keyframes[keyframes.length - 1].time <= 1e-6) continue;
+    keyframes.push(kf);
+  }
+  return keyframes;
+};
+
+/**
+ * First-pass parser for ffprobe CSV packet output. Keeps container-flagged keyframes in raw stream
+ * order (including packets with missing timestamps) so `trace_headers` IDR flags align 1-to-1, and
+ * defers timestamp conversion because `stream` and `format` rows appear after `packet` rows in CSV.
+ */
+const parseRawKeyframesOutput = (csv: string): {
+  rawKeyframes: RawKeyframePacket[];
+  formatStartTime: number;
+  timeBase: RationalTimeBase | null;
+  totalPackets: number;
+  codec?: string;
+} => {
   let formatStartTime = 0;
+  let timeBase: RationalTimeBase | null = null;
   let totalPackets = 0;
   let codec: string | undefined;
-  const rawKeyframes: { rawTime: number; packetIndex: number }[] = [];
+  const rawKeyframes: RawKeyframePacket[] = [];
 
   for (const rawLine of csv.split(/\r?\n/)) {
     const line = rawLine.trim();
@@ -217,36 +338,51 @@ export const parseKeyframesOutput = (csv: string): { keyframes: Keyframe[]; tota
       continue;
     }
     if (line.startsWith('stream,')) {
-      const name = line.slice('stream,'.length).split(',')[0]?.trim();
+      // Fixed ffprobe schema order for stream=codec_name,time_base: stream,<codec_name>,<time_base>
+      const parts = line.split(',');
+      const name = parts[1]?.trim();
       if (name && name !== 'N/A' && !codec) codec = name;
+      if (!timeBase) timeBase = parseTimeBase(parts[2]);
       continue;
     }
     if (!line.startsWith('packet,')) continue;
+    // Fixed ffprobe schema order for packet=pts,pts_time,dts,dts_time,flags:
+    // packet,<pts>,<pts_time>,<dts>,<dts_time>,<flags>[,side_data...]
     const parts = line.split(',');
     const packetIndex = totalPackets++;
-    const flags = parts[3] ?? '';
+    const flags = parts[5] ?? '';
     if (!flags.includes('K')) continue;
-    const pts = Number(parts[1]);
-    const dts = Number(parts[2]);
-    const rawTime = Number.isFinite(pts) ? pts : Number.isFinite(dts) ? dts : NaN;
-    if (!Number.isFinite(rawTime)) continue;
-    rawKeyframes.push({ rawTime, packetIndex });
+    const ptsTicks = parseIntegerTicks(parts[1]);
+    const ptsTime = Number(parts[2]);
+    const dtsTicks = parseIntegerTicks(parts[3]);
+    const dtsTime = Number(parts[4]);
+    const rawTicks = ptsTicks !== null ? ptsTicks : dtsTicks;
+    const rawTime = Number.isFinite(ptsTime) ? ptsTime : Number.isFinite(dtsTime) ? dtsTime : null;
+    rawKeyframes.push({ rawTicks, rawTime, packetIndex });
   }
 
-  // Normalize timestamps relative to format start_time (matching FFmpeg's -ss input seeking).
-  const normalized = rawKeyframes
-    .map(({ rawTime, packetIndex }) => ({
-      time: Math.max(0, Math.round((rawTime - formatStartTime) * 1_000_000) / 1_000_000),
-      packetIndex,
-    }))
-    .sort((a, b) => a.time - b.time || a.packetIndex - b.packetIndex);
+  return { rawKeyframes, formatStartTime, timeBase, totalPackets, ...(codec ? { codec } : {}) };
+};
 
-  const keyframes: Keyframe[] = [];
-  for (const kf of normalized) {
-    if (keyframes.length > 0 && kf.time - keyframes[keyframes.length - 1].time <= 1e-6) continue;
-    keyframes.push(kf);
-  }
-  return { keyframes, totalPackets, ...(codec ? { codec } : {}) };
+/**
+ * Parse ffprobe CSV output from:
+ * `-show_packets -show_format -show_streams -show_entries format=start_time:stream=codec_name,time_base:packet=pts,pts_time,dts,dts_time,flags -print_format csv`
+ * Returns container-flagged keyframe packets (normalized relative to format start_time using exact
+ * rational `pts * time_base` math when available), total video packets, and codec name if present.
+ * When `idrFlags` is provided (one entry per container-flagged keyframe packet in stream order),
+ * non-IDR frames are excluded before timestamp sorting and deduplication.
+ */
+export const parseKeyframesOutput = (
+  csv: string,
+  idrFlags?: readonly boolean[],
+): { keyframes: Keyframe[]; totalPackets: number; codec?: string } => {
+  const { rawKeyframes, formatStartTime, timeBase, totalPackets, codec } = parseRawKeyframesOutput(csv);
+  const effectiveFlags = idrFlags && idrFlags.length === rawKeyframes.length ? idrFlags : undefined;
+  return {
+    keyframes: finalizeKeyframes(rawKeyframes, formatStartTime, timeBase, effectiveFlags),
+    totalPackets,
+    ...(codec ? { codec } : {}),
+  };
 };
 
 /**
@@ -434,7 +570,7 @@ export const probeKeyframes = async (
       '-v', 'error',
       '-select_streams', 'V:0',
       '-show_packets', '-show_format', '-show_streams',
-      '-show_entries', 'format=start_time:stream=codec_name:packet=pts_time,dts_time,flags',
+      '-show_entries', 'format=start_time:stream=codec_name,time_base:packet=pts,pts_time,dts,dts_time,flags',
       '-print_format', 'csv',
       filePath, '-o', KEYFRAMES_OUTPUT,
     ], KEYFRAMES_TIMEOUT_MS, signal ? { signal } : undefined);
@@ -443,23 +579,23 @@ export const probeKeyframes = async (
     const output = await ffmpeg.readFile(KEYFRAMES_OUTPUT, 'utf8');
     checkActive();
 
-    const parsed = parseKeyframesOutput(output as string);
-    const normalizedCodec = (videoCodec ?? parsed.codec)?.toLowerCase();
+    const rawParsed = parseRawKeyframesOutput(output as string);
+    const normalizedCodec = (videoCodec ?? rawParsed.codec)?.toLowerCase();
     const needsIdrCheck = Boolean(
-      normalizedCodec && Object.hasOwn(IDR_NAL_TYPES, normalizedCodec) && parsed.keyframes.length > 0,
+      normalizedCodec && Object.hasOwn(IDR_NAL_TYPES, normalizedCodec) && rawParsed.rawKeyframes.length > 0,
     );
 
     if (!needsIdrCheck || !normalizedCodec) {
       return {
-        keyframes: parsed.keyframes,
-        totalPackets: parsed.totalPackets,
+        keyframes: finalizeKeyframes(rawParsed.rawKeyframes, rawParsed.formatStartTime, rawParsed.timeBase),
+        totalPackets: rawParsed.totalPackets,
         strictIdrChecked: false,
         excludedNonIdrCount: 0,
       };
     }
 
     // Inspect only keyframe packets via trace_headers (no video decoding) to keep strict IDR frames only.
-    const totalKeyframes = parsed.keyframes.length;
+    const totalKeyframes = rawParsed.rawKeyframes.length;
     let checkedKeyframes = 0;
     onProgress?.({ phase: 'idr', percent: 0, checked: 0, total: totalKeyframes });
     const traceLines: string[] = [];
@@ -495,20 +631,30 @@ export const probeKeyframes = async (
 
     if (traceExit === 0) {
       const idrFlags = parseIdrFlagsFromTrace(traceLines, normalizedCodec);
-      if (idrFlags.length === parsed.keyframes.length) {
-        const strictKeyframes = parsed.keyframes.filter((_, index) => idrFlags[index]);
+      if (idrFlags.length === rawParsed.rawKeyframes.length) {
+        const strictKeyframes = finalizeKeyframes(
+          rawParsed.rawKeyframes,
+          rawParsed.formatStartTime,
+          rawParsed.timeBase,
+          idrFlags,
+        );
+        // Only count excluded non-IDR packets that had usable timestamps (malformed ones are dropped anyway).
+        const excludedNonIdrCount = idrFlags.reduce(
+          (count, isIdr, index) => count + (!isIdr && hasPacketTimestamp(rawParsed.rawKeyframes[index], rawParsed.timeBase) ? 1 : 0),
+          0,
+        );
         return {
           keyframes: strictKeyframes,
-          totalPackets: parsed.totalPackets,
+          totalPackets: rawParsed.totalPackets,
           strictIdrChecked: true,
-          excludedNonIdrCount: parsed.keyframes.length - strictKeyframes.length,
+          excludedNonIdrCount,
         };
       }
     }
 
     return {
-      keyframes: parsed.keyframes,
-      totalPackets: parsed.totalPackets,
+      keyframes: finalizeKeyframes(rawParsed.rawKeyframes, rawParsed.formatStartTime, rawParsed.timeBase),
+      totalPackets: rawParsed.totalPackets,
       strictIdrChecked: false,
       excludedNonIdrCount: 0,
     };

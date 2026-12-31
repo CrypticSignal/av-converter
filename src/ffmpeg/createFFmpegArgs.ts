@@ -119,6 +119,12 @@ const checkAudioTrack = (audioTrack: AudioTrack, allowsAll: boolean) => {
 export interface Trim {
   start: number;
   end: number;
+  /**
+   * Optional microsecond-ceiling start timestamp (>= true keyframe PTS) used for stream-copy `-ss`
+   * when `start` was floored from a repeating rational timestamp (e.g. 43/30). Re-encoding uses
+   * `start` (<= true PTS) so FFmpeg's `accurate_seek` never drops the start keyframe.
+   */
+  copyStart?: number;
   /** Format -ss and -t to microseconds so stream-copy input seeks land on the exact IDR frame. */
   exact?: boolean;
   /** Exact video packet count between start and end IDR frames (prevents B-frame DTS overshoot on stream copy). */
@@ -162,10 +168,20 @@ const seconds = (value: number, exact = false) => {
 };
 
 /** Build pre-input `-ss` and post-input `-t` arguments for a trim range. */
-const trimArgs = (trim?: Trim): { seek: string[]; length: string[] } => ({
-  seek: trim && trim.start > 0 ? ['-ss', seconds(trim.start, trim.exact)] : [],
-  length: trim && !trim.toEnd ? ['-t', seconds(trim.end - trim.start, trim.exact)] : [],
-});
+const trimArgs = (
+  trim?: Trim,
+  options?: { isCopy?: boolean; hasAudio?: boolean },
+): { seek: string[]; length: string[] } => {
+  const hasExactVideoCount = Boolean(options?.isCopy && trim?.frameCount && trim.frameCount > 0);
+  // Omit -t when cutting to EOF, or when stream-copying video-only with an exact -frames:v count
+  // so -t can never prematurely clip the final B-frames before frameCount is reached.
+  const needsDurationLimit = Boolean(trim && !trim.toEnd && (!hasExactVideoCount || options?.hasAudio));
+  const seekTime = options?.isCopy && trim?.copyStart !== undefined ? trim.copyStart : trim?.start;
+  return {
+    seek: trim && seekTime !== undefined && seekTime > 0 ? ['-ss', seconds(seekTime, trim.exact)] : [],
+    length: needsDurationLimit ? ['-t', seconds(trim!.end - trim!.start, trim!.exact)] : [],
+  };
+};
 
 /** Round down to the nearest even integer >= 2 (required by yuv420p encoders). */
 export const evenFloor = (value: number) => Math.max(2, Math.floor(value / 2) * 2);
@@ -334,9 +350,10 @@ export const createVideoArgs = (
     }
   }
 
+  const outputHasAudio = hasAudio && edits?.hasAudioStream !== false;
   // -ss before -i seeks the input (quickly, and still frame-accurate when re-encoding or on an IDR frame);
-  // -t then sets the output's length (omitted when cutting cleanly to the end of the file).
-  const { seek, length } = trimArgs(trim);
+  // -t then sets the output's length (omitted when cutting to EOF or video-only stream copy with -frames:v).
+  const { seek, length } = trimArgs(trim, { isCopy, hasAudio: outputHasAudio });
   const effectiveThreads = isCopy ? [] : threadArgs;
   const { extension: outputExt, formatArgs } = videoOutputFormatOf(settings, inputFilename, originalContainer);
   const outputFilename = `${sanitizeFilename(outputName)}.${outputExt}`;
@@ -449,6 +466,8 @@ export const createVideoArgs = (
     args.push('-frames:v', String(trim.frameCount));
   }
   args.push(...audioArgs);
+  // Normalize negative initial DTS/PTS (e.g. B-frame reordering or audio lead-in) on stream-copy trims.
+  if (isCopy && trim) args.push('-avoid_negative_ts', 'make_zero');
 
   // MKV refuses video packets without a PTS. Inputs from containers that don't need one (e.g.
   // MPEG-PS/VOB, or AVI with B-frames) can lack them when stream-copying, so make missing ones up.
@@ -493,8 +512,9 @@ export const createFFmpegArgs = (
   }
   args.push(...format.args(settings));
   if (!format.copiesAudio) args.push(...downmixArgs(format.stereoOnly, settings.downmixToStereo));
+  if (keepVideo && trim) args.push('-avoid_negative_ts', 'make_zero');
 
-  const { seek, length } = trimArgs(trim);
+  const { seek, length } = trimArgs(trim, { isCopy: keepVideo, hasAudio: true });
   const outputFilename = sanitizeFilename(outputName) + extension;
   // MKV refuses video packets without a PTS. Inputs from containers that don't need one (e.g.
   // MPEG-PS, or AVI with B-frames) can lack them, so make the missing ones up. Containers that
