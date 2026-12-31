@@ -19,7 +19,7 @@ const INHERENT_VBR_AUDIO_CODECS = new Set(['flac', 'alac', 'wavpack', 'ape', 'tt
 const INHERENT_CBR_VIDEO_CODECS = new Set(['dvvideo']);
 const INHERENT_VBR_VIDEO_CODECS = new Set(['ffv1', 'huffyuv', 'ffvhuff', 'utvideo', 'magicyuv', 'lagarith', 'qtrle', 'zmbv']);
 
-const positive = (value: unknown): number | undefined => {
+export const positive = (value: unknown): number | undefined => {
   const number = Number(value);
   return Number.isFinite(number) && number > 0 ? number : undefined;
 };

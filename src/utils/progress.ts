@@ -11,30 +11,25 @@ export const nonnegative = (value: unknown): value is number =>
   typeof value === 'number' && Number.isFinite(value) && value >= 0;
 
 const BYTE_UNITS = ['B', 'KiB', 'MiB', 'GiB', 'TiB'];
-
-/** Format a byte count with binary units, e.g. 1536 -> "1.5 KiB". */
-export function formatBytes(bytes: number, decimals = 1): string {
-  let value = bytes;
-  let unit = 0;
-  while (value >= 1024 && unit < BYTE_UNITS.length - 1) {
-    value /= 1024;
-    unit++;
-  }
-  return unit === 0 ? `${Math.round(value)} B` : `${value.toFixed(decimals)} ${BYTE_UNITS[unit]}`;
-}
-
 const DECIMAL_BYTE_UNITS = ['B', 'KB', 'MB', 'GB', 'TB'];
 
-/** Format a byte count with decimal SI units (1 MB = 1,000,000 B), matching web upload limits. */
-export function formatDecimalBytes(bytes: number): string {
+const formatByteUnits = (bytes: number, base: number, units: readonly string[], decimals: number): string => {
   let value = bytes;
   let unit = 0;
-  while (value >= 1000 && unit < DECIMAL_BYTE_UNITS.length - 1) {
-    value /= 1000;
+  while (value >= base && unit < units.length - 1) {
+    value /= base;
     unit++;
   }
-  return unit === 0 ? `${Math.round(value)} B` : `${value.toFixed(2)} ${DECIMAL_BYTE_UNITS[unit]}`;
-}
+  return unit === 0 ? `${Math.round(value)} B` : `${value.toFixed(decimals)} ${units[unit]}`;
+};
+
+/** Format a byte count with binary units, e.g. 1536 -> "1.5 KiB". */
+export const formatBytes = (bytes: number, decimals = 1): string =>
+  formatByteUnits(bytes, 1024, BYTE_UNITS, decimals);
+
+/** Format a byte count with decimal SI units (1 MB = 1,000,000 B), matching web upload limits. */
+export const formatDecimalBytes = (bytes: number): string =>
+  formatByteUnits(bytes, 1000, DECIMAL_BYTE_UNITS, 2);
 
 /** Format whole seconds as "45s", "2m 05s" or "1h 02m 05s". */
 export function formatDuration(seconds: number): string {

@@ -1,4 +1,4 @@
-import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
+import { afterEach, beforeAll, beforeEach, describe, expect, it, vi } from 'vitest';
 import type { FFmpeg } from '@ffmpeg/ffmpeg';
 import { downloadFile } from '../utils/downloadFile';
 import { discardOutput, prepareOutputFolder, storedOutput } from './outputStorage';
@@ -110,6 +110,13 @@ const importFresh = async () => {
   vi.resetModules();
   return import('./convertFile');
 };
+
+// Prime Vite's ?url/?worker transform for the three vendored WASM cores (~109 MB total) once
+// before any test runs. Under parallel Vitest workers this cold transform takes ~5s, which can
+// exceed Vitest's default 5s per-test timeout on the first test; 15s gives headroom on slower CI.
+beforeAll(async () => {
+  await import('./convertFile');
+}, 15_000);
 
 beforeEach(() => {
   vi.stubGlobal('crossOriginIsolated', true);

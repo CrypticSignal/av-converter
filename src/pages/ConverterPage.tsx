@@ -18,11 +18,12 @@ import {
   type CropRect,
   type MultiPassPlan,
   type Trim,
+  type VideoEditOptions,
 } from '../ffmpeg/createFFmpegArgs';
 import { extractManualTail, manualCommandArgs, videoThreadArgs } from '../ffmpeg/manualCommand';
 import { estimateOutputBytes, estimateUnconstrainedCrfBytes } from '../ffmpeg/estimateOutputSize';
 import { extensionOf, withoutExtension } from '../utils/filename';
-import type { StreamInfo } from '../ffmpeg/probeFile';
+import type { Keyframe, StreamInfo } from '../ffmpeg/probeFile';
 import { isImageFile, isVideoFile } from '../utils/fileType';
 import { isHeifFile } from '../utils/heif';
 import { freeOutputSpace, removeAbandonedOutputs } from '../ffmpeg/outputStorage';
@@ -49,6 +50,7 @@ import FileInput from '../components/converter/FileInput';
 import type { ElementMediaMeta } from '../components/converter/MediaEditor';
 import SelectField from '../components/ui/SelectField';
 import TextField from '../components/ui/TextField';
+import ToggleSwitch from '../components/ui/ToggleSwitch';
 import YesNoRadio from '../components/ui/YesNoRadio';
 // Images
 import ffmpegLogo from '../images/ffmpeg-25.png';
@@ -128,7 +130,7 @@ const ConverterPage = (): React.JSX.Element => {
   const [isConversionModalOpen, setIsConversionModalOpen] = useState(false);
 
   // Shared FFmpeg worker and focused lifecycle hooks.
-  const { ffmpegRef, getFFmpeg, terminateWorker } = useFFmpegWorker();
+  const { ffmpegRef, getFFmpeg, terminateWorker, abortJob } = useFFmpegWorker();
   const {
     alert,
     setAlert,
@@ -161,7 +163,7 @@ const ConverterPage = (): React.JSX.Element => {
     probeMediaFile,
     probeIdrKeyframes,
     decodeHeifImage,
-  } = useMediaProbe({ ffmpegRef, getFFmpeg, terminateWorker });
+  } = useMediaProbe({ ffmpegRef, getFFmpeg, abortJob });
 
   const {
     fallbackPreview,
@@ -180,7 +182,7 @@ const ConverterPage = (): React.JSX.Element => {
   } = useFallbackVideoPreview({
     ffmpegRef,
     getFFmpeg,
-    terminateWorker,
+    abortJob,
     isConvertingRef,
     isManualModeRef,
     isEditorVisibleRef,
@@ -188,13 +190,10 @@ const ConverterPage = (): React.JSX.Element => {
   });
 
   // Tear down any active preview and worker when leaving the page.
-  useEffect(() => {
-    getFFmpeg();
-    return () => {
-      teardownPreview();
-      teardownConversion();
-    };
-  }, [getFFmpeg, teardownPreview, teardownConversion]);
+  useEffect(() => () => {
+    teardownPreview();
+    teardownConversion();
+  }, [teardownPreview, teardownConversion]);
 
   // Reflect route and live conversion progress in the browser tab title.
   useEffect(() => {
@@ -338,6 +337,28 @@ const ConverterPage = (): React.JSX.Element => {
     });
   }, []);
 
+  const videoEdits = useMemo<VideoEditOptions>(() => ({
+    crop: effectiveCrop,
+    rotate: effectiveRotate,
+    width: effectiveWidth,
+    height: effectiveHeight,
+    fps: videoStream?.fps,
+    duration: effectiveDuration,
+    hasAudioStream: hasProbedAudioStream,
+    audioBitrate: selectedAudioBitrate,
+    outputAudioTracks,
+  }), [
+    effectiveCrop,
+    effectiveRotate,
+    effectiveWidth,
+    effectiveHeight,
+    videoStream?.fps,
+    effectiveDuration,
+    hasProbedAudioStream,
+    selectedAudioBitrate,
+    outputAudioTracks,
+  ]);
+
   /** Shared argument builder used by both the live command preview and actual conversion. */
   const buildArgsForFile = useCallback((targetFile: File, targetOutputName: string) =>
     buildConversionArgs({
@@ -351,17 +372,7 @@ const ConverterPage = (): React.JSX.Element => {
       frameTime,
       threadArgs: videoThreadArgs(),
       trim: effectiveTrim,
-      edits: {
-        crop: effectiveCrop,
-        rotate: effectiveRotate,
-        width: effectiveWidth,
-        height: effectiveHeight,
-        fps: videoStream?.fps,
-        duration: effectiveDuration,
-        hasAudioStream: hasProbedAudioStream,
-        audioBitrate: selectedAudioBitrate,
-        outputAudioTracks,
-      },
+      edits: videoEdits,
     }), [
     audioCodec,
     effectiveSettings,
@@ -370,15 +381,7 @@ const ConverterPage = (): React.JSX.Element => {
     isFrameCaptureMode,
     frameTime,
     effectiveTrim,
-    effectiveCrop,
-    effectiveRotate,
-    effectiveWidth,
-    effectiveHeight,
-    videoStream?.fps,
-    effectiveDuration,
-    hasProbedAudioStream,
-    selectedAudioBitrate,
-    outputAudioTracks,
+    videoEdits,
   ]);
 
   // Live FFmpeg command preview computed reactively from the current UI settings.
@@ -406,17 +409,9 @@ const ConverterPage = (): React.JSX.Element => {
         hasVideoStream,
         isImageInput,
         originalContainer,
-        hasAudioStream: hasProbedAudioStream,
-        audioBitrate: selectedAudioBitrate,
         inputAudioBitrate,
-        outputAudioTracks,
-        duration: effectiveDuration,
-        width: effectiveWidth,
-        height: effectiveHeight,
-        fps: videoStream?.fps,
         trim: hasEditorStep && !isImageOutput ? (effectiveTrim ?? null) : null,
-        crop: effectiveCrop,
-        rotate: effectiveRotate,
+        ...videoEdits,
       }
     : null), [
     inputFile,
@@ -426,19 +421,11 @@ const ConverterPage = (): React.JSX.Element => {
     hasVideoStream,
     isImageInput,
     originalContainer,
-    hasProbedAudioStream,
-    selectedAudioBitrate,
     inputAudioBitrate,
-    outputAudioTracks,
-    effectiveDuration,
-    effectiveWidth,
-    effectiveHeight,
-    videoStream?.fps,
     hasEditorStep,
     isImageOutput,
     effectiveTrim,
-    effectiveCrop,
-    effectiveRotate,
+    videoEdits,
   ]);
   const estimatedOutputBytes = useMemo(
     () => (estimateInput ? estimateOutputBytes(estimateInput) : null),
@@ -455,11 +442,19 @@ const ConverterPage = (): React.JSX.Element => {
   // Event handlers.
   // ---------------------------------------------------------------------------
 
+  const setManualMode = (enabled: boolean) => {
+    isManualModeRef.current = enabled;
+    setIsManualMode(enabled);
+    if (enabled) {
+      if (idrProbeState?.status === 'loading') cancelIdrProbe();
+      if (isPreviewRunning()) void abortPreview({ status: 'cancelled' });
+    }
+  };
+
   const handleEditInManualMode = () => {
     if (!commandPreview || !inputFile) return;
     setManualCommandInput(extractManualTail(commandPreview.args, inputFile.name));
-    isManualModeRef.current = true;
-    setIsManualMode(true);
+    setManualMode(true);
     if (commandPreview.multiPass?.kind === 'two-pass') {
       setAlert({
         severity: 'info',
@@ -471,8 +466,6 @@ const ConverterPage = (): React.JSX.Element => {
         message: 'Manual mode runs a single FFmpeg command, so the CRF pass command was loaded.',
       });
     }
-    if (idrProbeState?.status === 'loading') cancelIdrProbe();
-    if (isPreviewRunning()) void abortPreview({ status: 'cancelled' });
   };
 
   /** Toggle the optional media editor section; abort any in-flight preview when collapsed. */
@@ -493,14 +486,18 @@ const ConverterPage = (): React.JSX.Element => {
     }
     if (isVideoOutput) updateSetting('videoEncoder', 'copy');
     if (!inputFile) return;
+
+    const snapCurrentTrim = (keyframes: Keyframe[]) => {
+      setTrim(current => {
+        if (!current) return null;
+        const snapDuration = probedDurationRef.current ?? Math.max(current.end, keyframes.at(-1)?.time ?? 0);
+        const points = buildCutPoints(keyframes, snapDuration);
+        return points.length >= 2 ? snapTrimToCutPoints(points, current.start, current.end) : null;
+      });
+    };
+
     if (idrProbeState?.status === 'ready') {
-      const snapDuration = probedDurationRef.current;
-      if (snapDuration) {
-        const points = buildCutPoints(idrProbeState.result.keyframes, snapDuration);
-        if (points.length >= 2) {
-          setTrim(current => (current ? snapTrimToCutPoints(points, current.start, current.end) : null));
-        }
-      }
+      snapCurrentTrim(idrProbeState.result.keyframes);
       return;
     }
     if (idrProbeState?.status === 'loading') return;
@@ -510,13 +507,7 @@ const ConverterPage = (): React.JSX.Element => {
       codecHint: videoStream?.codec,
       waitForPreview: isPreviewRunning() ? waitForPreview : undefined,
       onReady: result => {
-        if (!useIdrFramesRef.current) return;
-        setTrim(current => {
-          if (!current) return null;
-          const snapDuration = probedDurationRef.current ?? Math.max(current.end, result.keyframes.at(-1)?.time ?? 0);
-          const points = buildCutPoints(result.keyframes, snapDuration);
-          return points.length >= 2 ? snapTrimToCutPoints(points, current.start, current.end) : null;
-        });
+        if (useIdrFramesRef.current) snapCurrentTrim(result.keyframes);
       },
     });
   };
@@ -622,7 +613,7 @@ const ConverterPage = (): React.JSX.Element => {
     }
 
     const shouldAbortPreview = hasPendingPreview();
-    const shouldAbortIdr = hasPendingIdrProbe() || idrProbeState?.status === 'loading';
+    const shouldAbortIdr = hasPendingIdrProbe();
     setIsConversionModalOpen(true);
     startConversion({
       file: inputFile,
@@ -704,15 +695,7 @@ const ConverterPage = (): React.JSX.Element => {
                   type="checkbox"
                   className="checkbox"
                   checked={isManualMode}
-                  onChange={event => {
-                    const enabled = event.target.checked;
-                    isManualModeRef.current = enabled;
-                    setIsManualMode(enabled);
-                    if (enabled) {
-                      if (idrProbeState?.status === 'loading') cancelIdrProbe();
-                      if (isPreviewRunning()) void abortPreview({ status: 'cancelled' });
-                    }
-                  }}
+                  onChange={event => setManualMode(event.target.checked)}
                 />
                 Write my own FFmpeg command
               </label>
@@ -817,17 +800,7 @@ const ConverterPage = (): React.JSX.Element => {
                             </span>
                           </div>
                         </div>
-                        <span className="relative inline-flex shrink-0 items-center">
-                          <input
-                            type="checkbox"
-                            role="switch"
-                            checked={isEditorEnabled}
-                            onChange={event => handleEditorToggle(event.target.checked)}
-                            className="peer sr-only"
-                          />
-                          <span className="h-5 w-9 rounded-full border border-edge-hover bg-ink transition-colors peer-checked:border-accent-bright/50 peer-checked:bg-accent peer-focus-visible:outline-2 peer-focus-visible:outline-offset-2 peer-focus-visible:outline-accent-bright peer-disabled:bg-disabled-bg peer-disabled:border-edge" />
-                          <span className="pointer-events-none absolute left-0.5 h-4 w-4 rounded-full bg-fg shadow-sm transition-transform peer-checked:translate-x-4 peer-checked:bg-on-accent" />
-                        </span>
+                        <ToggleSwitch checked={isEditorEnabled} onChange={handleEditorToggle} />
                       </label>
                     )}
 

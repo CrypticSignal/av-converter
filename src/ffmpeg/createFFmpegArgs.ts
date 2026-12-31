@@ -1,11 +1,11 @@
 import { FORMATS, type Codec, type FormatSettings } from '../config/formats';
 import {
-  CONTAINER_ALIASES,
-  CONTAINER_MUXERS,
   CONTAINERS,
   VIDEO_ENCODERS,
+  type Container,
   type OriginalContainer,
   containerHoldsAudio,
+  containerOutputFormat,
   originalContainerOf,
   videoAudioEncodingOf,
   videoContainerOf,
@@ -38,29 +38,22 @@ export type MultiPassPlan =
     };
 
 /**
- * Output extension and optional FFmpeg `-f <muxer>` arguments when keeping the input's video:
- * preserves the input's container (and aliased extension, e.g. `.m4v` with `-f mp4`) if it can
- * hold the audio format, else falls back to `.mkv`.
+ * Output container, extension (with leading dot), and optional FFmpeg `-f <muxer>` arguments when
+ * keeping the input's video: preserves the input's container (and aliased extension, e.g. `.m4v`
+ * with `-f mp4`) if it can hold the audio format, else falls back to `.mkv`.
  */
-export const keepVideoFormat = (codec: Codec, inputFilename: string): { extension: string; formatArgs: string[] } => {
+export const keepVideoFormat = (
+  codec: Codec,
+  inputFilename: string,
+): { container: Container; extension: string; formatArgs: string[] } => {
   const container = originalContainerOf(inputFilename);
-  if (!container) return { extension: '.mkv', formatArgs: [] };
-  const audioFormats: readonly string[] = CONTAINERS[container].audioFormats ?? [];
-  if (!audioFormats.includes(codec)) return { extension: '.mkv', formatArgs: [] };
-  const inputExt = extensionOf(inputFilename);
-  if (inputExt && inputExt !== container && Object.hasOwn(CONTAINER_ALIASES, inputExt)) {
-    const muxer = CONTAINER_MUXERS[container];
-    return { extension: `.${inputExt}`, formatArgs: muxer ? ['-f', muxer] : [] };
+  const audioFormats: readonly string[] = container ? (CONTAINERS[container].audioFormats ?? []) : [];
+  if (!container || !audioFormats.includes(codec)) {
+    return { container: 'mkv', extension: '.mkv', formatArgs: [] };
   }
-  return { extension: `.${container}`, formatArgs: [] };
+  const { extension, formatArgs } = containerOutputFormat(container, inputFilename);
+  return { container, extension: `.${extension}`, formatArgs };
 };
-
-/**
- * The extension of the file that keeps the input's video: the input's own container, unless
- * it can't hold the audio format (or isn't a container we write), then MKV.
- */
-export const keepVideoExtension = (codec: Codec, inputFilename: string): string =>
-  keepVideoFormat(codec, inputFilename).extension;
 
 /**
  * Make a user-typed name safe as an output filename: path separators would point into
@@ -95,8 +88,7 @@ const audioAllowsAllAudioTracks = (codec: Codec, settings: FormatSettings, input
   if (FORMATS[codec].allAudioTracks) return true;
   if (!FORMATS[codec].keepVideo || !settings.isKeepVideo) return false;
   // Some containers (e.g. FLV) hold only one audio track.
-  const extension = inputFilename && keepVideoExtension(codec, inputFilename);
-  const container = extension ? originalContainerOf(`x${extension}`) : undefined;
+  const container = inputFilename ? keepVideoFormat(codec, inputFilename).container : undefined;
   return !(container && CONTAINERS[container].singleAudioTrack);
 };
 
@@ -256,7 +248,11 @@ const resolveScaleAxis = (value: string, customValue: string, axis: 'iw' | 'ih')
 };
 
 /** Resolve the FPS dropdown + custom value into a positive numeric FPS, or undefined for original. */
-export const resolveVideoFps = (settings: FormatSettings, probedFps?: number): number | undefined => {
+export const resolveVideoFps = (
+  settings: FormatSettings,
+  probedFps?: number,
+  strict = true,
+): number | undefined => {
   if (settings.videoFps === 'original') return undefined;
   const pct = settings.videoFps.match(/^(\d+)%$/);
   if (pct) {
@@ -266,7 +262,9 @@ export const resolveVideoFps = (settings: FormatSettings, probedFps?: number): n
   const raw = settings.videoFps === 'custom' ? settings.videoFpsCustom.trim() : settings.videoFps;
   const fps = Number(raw);
   if (!Number.isFinite(fps) || fps <= 0 || fps > 240) {
-    if (settings.videoFps === 'custom' && raw !== '') throw new Error('Enter a valid custom frame rate between 1 and 240 fps.');
+    if (strict && settings.videoFps === 'custom' && raw !== '') {
+      throw new Error('Enter a valid custom frame rate between 1 and 240 fps.');
+    }
     return undefined;
   }
   return fps;
@@ -377,56 +375,38 @@ export const createVideoArgs = (
       outputAudioTracks: edits?.outputAudioTracks,
       hasVideoAudio: hasAudio,
     });
-    let effectiveFps = edits?.fps;
-    try {
-      effectiveFps = resolveVideoFps(settings, edits?.fps) ?? edits?.fps;
-    } catch {
-      // Keep probed fps if custom fps is temporarily invalid while typing.
-    }
-
     const params = resolveTargetSizeParams({
       settings,
       encoderName,
       container: containerName,
       clipDurationSec: clipDuration,
       audioKbps,
-      fps: effectiveFps,
+      fps: resolveVideoFps(settings, edits?.fps, false) ?? edits?.fps,
     });
-    if (!params) {
-      throw new Error('Enter a valid target size in MB.');
-    }
+    if (!params) throw new Error('Enter a valid target size in MB.');
 
     const faststartArgs = containerName === 'mp4' || containerName === 'mov' ? ['-movflags', '+faststart'] : [];
+    const inputHead = [...seek, '-i', inputFilename, ...effectiveThreads, ...length];
     const buildFinalArgs = (videoArgs: string[], extraOutputArgs: string[] = []): string[] => [
-      ...seek, '-i', inputFilename, ...effectiveThreads, ...length,
-      ...mapArgs, '-c:v', encoderName, ...withFilters(videoArgs, filters),
+      ...inputHead, ...mapArgs, '-c:v', encoderName, ...withFilters(videoArgs, filters),
       ...audioArgs, ...faststartArgs, ...extraOutputArgs, ...formatArgs, outputFilename,
     ];
     const buildPass1Args = (videoArgs: string[]): string[] => [
-      ...seek, '-i', inputFilename, ...effectiveThreads, ...length,
-      '-map', '0:V:0', '-c:v', encoderName, ...withFilters(videoArgs, filters),
+      ...inputHead, '-map', '0:V:0', '-c:v', encoderName, ...withFilters(videoArgs, filters),
       '-an', '-f', 'null', '-',
     ];
 
-    if (params.method === '2pass-abr') {
+    if (params.method === '2pass-abr' || params.method === 'crf-then-2pass') {
       const pass1Args = buildPass1Args(applyTargetSizeToEncoderArgs(encoderName, baseEncoderArgs, params, '2pass-1'));
       const pass2Args = buildFinalArgs(applyTargetSizeToEncoderArgs(encoderName, baseEncoderArgs, params, '2pass-2'));
-      return {
-        ffmpegArgs: pass2Args,
-        outputFilename,
-        multiPass: {
-          kind: 'two-pass',
-          pass1Args,
-          pass2Args,
-          passLogFiles: TWO_PASS_LOG_FILES,
-        },
-      };
-    }
-
-    if (params.method === 'crf-then-2pass') {
+      if (params.method === '2pass-abr') {
+        return {
+          ffmpegArgs: pass2Args,
+          outputFilename,
+          multiPass: { kind: 'two-pass', pass1Args, pass2Args, passLogFiles: TWO_PASS_LOG_FILES },
+        };
+      }
       const crfArgs = buildFinalArgs(applyTargetSizeToEncoderArgs(encoderName, baseEncoderArgs, params, 'crf-pure'));
-      const pass1Args = buildPass1Args(applyTargetSizeToEncoderArgs(encoderName, baseEncoderArgs, params, '2pass-1'));
-      const pass2Args = buildFinalArgs(applyTargetSizeToEncoderArgs(encoderName, baseEncoderArgs, params, '2pass-2'));
       return {
         ffmpegArgs: crfArgs,
         outputFilename,
@@ -449,16 +429,8 @@ export const createVideoArgs = (
       };
     }
 
-    const variant = params.method === 'strict-cbr'
-      ? 'strict-cbr'
-      : params.method === '1pass-abr'
-        ? '1pass-abr'
-        : 'capped-crf';
-    const videoArgs = applyTargetSizeToEncoderArgs(encoderName, baseEncoderArgs, params, variant);
-    return {
-      ffmpegArgs: buildFinalArgs(videoArgs),
-      outputFilename,
-    };
+    const videoArgs = applyTargetSizeToEncoderArgs(encoderName, baseEncoderArgs, params, params.method);
+    return { ffmpegArgs: buildFinalArgs(videoArgs), outputFilename };
   }
 
   const args = [...mapArgs, '-c:v', encoderName, ...withFilters(baseEncoderArgs, filters)];

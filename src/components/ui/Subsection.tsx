@@ -1,4 +1,5 @@
 import React from 'react';
+import ToggleSwitch from './ToggleSwitch';
 
 interface SubsectionProps {
   title: string;
@@ -21,18 +22,7 @@ const Subsection = ({ title, children, className = '', enabled = true, onToggle 
               Optional
             </span>
           </div>
-          <span className="relative inline-flex shrink-0 items-center">
-            <input
-              type="checkbox"
-              role="switch"
-              aria-label={title}
-              checked={enabled}
-              onChange={event => onToggle(event.target.checked)}
-              className="peer sr-only"
-            />
-            <span className="h-5 w-9 rounded-full border border-edge-hover bg-ink transition-colors peer-checked:border-accent-bright/50 peer-checked:bg-accent peer-focus-visible:outline-2 peer-focus-visible:outline-offset-2 peer-focus-visible:outline-accent-bright peer-disabled:bg-disabled-bg peer-disabled:border-edge" />
-            <span className="pointer-events-none absolute left-0.5 h-4 w-4 rounded-full bg-fg shadow-sm transition-transform peer-checked:translate-x-4 peer-checked:bg-on-accent" />
-          </span>
+          <ToggleSwitch checked={enabled} onChange={onToggle} ariaLabel={title} />
         </label>
         {enabled && (
           <div className="border-t border-edge-subtle p-3.5 sm:p-4 space-y-3">

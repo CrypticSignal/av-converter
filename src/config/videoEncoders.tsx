@@ -132,7 +132,7 @@ interface VideoEncoder {
   label: string;
   group: Group;
   /** The containers this encoder can be written to; the first is the default. */
-  containers: Container[];
+  containers: readonly Container[];
   /** FFmpeg arguments after `-c:v <encoder>`, e.g. its quality setting. */
   args?: (settings: FormatSettings, container?: Container) => string[];
   /** The encoder's own controls, if it has any. */
@@ -147,7 +147,7 @@ interface VideoEncoder {
 // Settings shared by several encoders.
 // ---------------------------------------------------------------------------
 
-const X26X_PRESETS = ['ultrafast', 'superfast', 'veryfast', 'faster', 'fast', 'medium', 'slow', 'slower', 'veryslow']
+export const X26X_PRESETS = ['ultrafast', 'superfast', 'veryfast', 'faster', 'fast', 'medium', 'slow', 'slower', 'veryslow']
   .map(preset => [preset, preset] as const);
 
 const PresetSelect = ({ value, onChange }: { value: string; onChange: (value: string) => void }) =>
@@ -174,13 +174,13 @@ const LOSSLESS = 'This encoder is lossless, so it has no quality settings. Expec
 const UNCOMPRESSED = 'This stores the video uncompressed, so the file will be very large.';
 const IMAGE = 'Each frame is stored as a separate image, so the file will be large.';
 
-const lossless = (label: string, containers: Container[], args?: VideoEncoder['args']): VideoEncoder =>
+const lossless = (label: string, containers: readonly Container[], args?: VideoEncoder['args']): VideoEncoder =>
   ({ label, group: 'Lossless and editing', containers, args, note: LOSSLESS });
-const uncompressed = (label: string, containers: Container[]): VideoEncoder =>
+const uncompressed = (label: string, containers: readonly Container[]): VideoEncoder =>
   ({ label, group: 'Uncompressed', containers, note: UNCOMPRESSED });
-const image = (label: string, containers: Container[], args?: VideoEncoder['args']): VideoEncoder =>
+const image = (label: string, containers: readonly Container[], args?: VideoEncoder['args']): VideoEncoder =>
   ({ label, group: 'Image codecs', containers, args, note: IMAGE });
-const older = (label: string, containers: Container[], extra: Partial<VideoEncoder> = {}): VideoEncoder =>
+const older = (label: string, containers: readonly Container[], extra: Partial<VideoEncoder> = {}): VideoEncoder =>
   ({ label, group: 'Older and specialised', containers, ...extra });
 const withQscale = { args: qscale, Panel: QscalePanel };
 const withBitrate = { args: bitrate, Panel: BitratePanel };
@@ -198,8 +198,8 @@ const realMediaFit = (s: FormatSettings, container?: Container): string[] =>
   (container ?? videoContainerOf(s)) === 'rm' ? ['-vf', fitInto(352, 288)] : [];
 const REAL_MEDIA_NOTE = 'In RealMedia (.rm), the video is resized to fit 352x288, as larger frames are too big for the format. AVI keeps the original size.';
 
-const COMMON_VIDEO = ['mkv', 'mov', 'avi', 'nut'] as const satisfies Container[];
-const AVI_ONLY = ['avi'] as const satisfies Container[];
+const COMMON_VIDEO: readonly Container[] = ['mkv', 'mov', 'avi', 'nut'];
+const AVI_ONLY: readonly Container[] = ['avi'];
 
 // ---------------------------------------------------------------------------
 // The encoders, keyed by FFmpeg's name for them (-c:v <name>).
@@ -383,9 +383,9 @@ export const VIDEO_ENCODERS: Record<string, VideoEncoder> = {
           ['dnxhr_hqx', 'HQX (10-bit)'], ['dnxhr_444', '444 (10-bit 4:4:4)']]}
         helperText="Higher profiles keep more detail and make larger files." />,
   },
-  cfhd: { label: 'GoPro CineForm HD (cfhd)', group: 'Lossless and editing', containers: [...COMMON_VIDEO] },
-  ffv1: lossless('FFV1 (ffv1)', [...COMMON_VIDEO]),
-  ffvhuff: lossless('Huffyuv FFmpeg variant (ffvhuff)', [...COMMON_VIDEO]),
+  cfhd: { label: 'GoPro CineForm HD (cfhd)', group: 'Lossless and editing', containers: COMMON_VIDEO },
+  ffv1: lossless('FFV1 (ffv1)', COMMON_VIDEO),
+  ffvhuff: lossless('Huffyuv FFmpeg variant (ffvhuff)', COMMON_VIDEO),
   huffyuv: lossless('Huffyuv (huffyuv)', ['avi', 'mkv', 'mov', 'nut']),
   utvideo: lossless('Ut Video (utvideo)', ['avi', 'mkv', 'mov', 'nut']),
   magicyuv: lossless('MagicYUV (magicyuv)', ['avi', 'mkv', 'mov', 'nut']),
@@ -398,7 +398,7 @@ export const VIDEO_ENCODERS: Record<string, VideoEncoder> = {
   ljpeg: lossless('Lossless JPEG (ljpeg)', ['avi', 'mkv', 'mov', 'nut'], () => ['-strict', '-1']),
   jpegls: lossless('JPEG-LS (jpegls)', ['avi', 'mkv', 'mov', 'nut']),
   vc2: { label: 'SMPTE VC-2 / Dirac (vc2)', group: 'Lossless and editing', containers: ['mkv', 'mp4', 'mov', 'avi', 'nut'], ...withBitrate },
-  speedhq: { label: 'NewTek SpeedHQ (speedhq)', group: 'Lossless and editing', containers: [...COMMON_VIDEO], ...withQscale },
+  speedhq: { label: 'NewTek SpeedHQ (speedhq)', group: 'Lossless and editing', containers: COMMON_VIDEO, ...withQscale },
   mjpeg: { label: 'Motion JPEG (mjpeg)', group: 'Lossless and editing', containers: ['avi', 'mkv', 'mov', 'mp4', 'nut'], ...withQscale },
   jpeg2000: { label: 'JPEG 2000 (jpeg2000)', group: 'Lossless and editing', containers: ['mov', 'mkv', 'avi', 'mxf', 'nut'], ...withQscale },
   dvvideo: older('DV (dvvideo)', ['dv', 'mov', 'avi', 'mkv'], {
@@ -478,47 +478,47 @@ export const VIDEO_ENCODERS: Record<string, VideoEncoder> = {
     args: () => ['-vf', fitInto(320, 200)],
     note: 'Commodore 64 video is resized to fit 320x200.',
   }),
-  cljr: older('Cirrus Logic AccuPak (cljr)', [...COMMON_VIDEO]),
-  xface: older('X-Face (xface)', ['avi'], {
+  cljr: older('Cirrus Logic AccuPak (cljr)', COMMON_VIDEO),
+  xface: older('X-Face (xface)', AVI_ONLY, {
     // X-Face images are always 48x48, black and white.
     args: () => ['-vf', fitInto(48, 48)],
     note: 'X-Face is always 48x48 in black and white, so the video is resized to fit.',
   }),
 
   // Uncompressed ---------------------------------------------------------------
-  rawvideo: uncompressed('Raw video (rawvideo)', [...COMMON_VIDEO]),
+  rawvideo: uncompressed('Raw video (rawvideo)', COMMON_VIDEO),
   v210: uncompressed('10-bit 4:2:2 (v210)', ['mov', 'mkv', 'avi', 'nut']),
   y41p: uncompressed('YUV 4:1:1 12-bit (y41p)', ['avi', 'mkv', 'mov', 'nut']),
   yuv4: uncompressed('Packed 4:2:0 (yuv4)', ['avi', 'mkv', 'mov', 'nut']),
   r210: uncompressed('10-bit RGB (r210)', ['mov', 'mkv', 'avi', 'nut']),
   r10k: uncompressed('AJA Kona 10-bit RGB (r10k)', ['mov', 'mkv', 'avi', 'nut']),
   avrp: uncompressed('Avid 1:1 10-bit RGB Packer (avrp)', ['mov', 'mkv', 'avi']),
-  bitpacked: uncompressed('Bitpacked (bitpacked)', ['avi']),
+  bitpacked: uncompressed('Bitpacked (bitpacked)', AVI_ONLY),
 
   // Image codecs -------------------------------------------------------------
-  libwebp: image('WebP (libwebp)', ['avi']),
-  bmp: image('BMP (bmp)', AVI_ONLY.slice()),
+  libwebp: image('WebP (libwebp)', AVI_ONLY),
+  bmp: image('BMP (bmp)', AVI_ONLY),
   tiff: image('TIFF (tiff)', ['mov', 'mkv', 'avi']),
-  targa: image('Truevision Targa (targa)', [...COMMON_VIDEO]),
-  dpx: image('DPX (dpx)', [...COMMON_VIDEO]),
+  targa: image('Truevision Targa (targa)', COMMON_VIDEO),
+  dpx: image('DPX (dpx)', COMMON_VIDEO),
   exr: image('OpenEXR (exr)', ['mkv', 'mov', 'avi']),
   sgi: image('SGI (sgi)', ['mov', 'mkv', 'avi']),
-  qoi: image('QOI (qoi)', AVI_ONLY.slice()),
-  pcx: image('PC Paintbrush PCX (pcx)', AVI_ONLY.slice()),
-  pam: image('PAM (pam)', AVI_ONLY.slice()),
-  pbm: image('PBM, black and white (pbm)', AVI_ONLY.slice()),
-  pgm: image('PGM, greyscale (pgm)', AVI_ONLY.slice()),
-  pgmyuv: image('PGMYUV (pgmyuv)', AVI_ONLY.slice()),
-  ppm: image('PPM (ppm)', AVI_ONLY.slice()),
-  pfm: image('PFM (pfm)', AVI_ONLY.slice()),
-  phm: image('PHM (phm)', AVI_ONLY.slice()),
-  fits: image('FITS (fits)', AVI_ONLY.slice()),
-  sunrast: image('Sun Rasterfile (sunrast)', AVI_ONLY.slice()),
-  alias_pix: image('Alias/Wavefront PIX (alias_pix)', AVI_ONLY.slice()),
-  xbm: image('X BitMap, black and white (xbm)', AVI_ONLY.slice()),
-  xwd: image('X Window Dump (xwd)', AVI_ONLY.slice()),
+  qoi: image('QOI (qoi)', AVI_ONLY),
+  pcx: image('PC Paintbrush PCX (pcx)', AVI_ONLY),
+  pam: image('PAM (pam)', AVI_ONLY),
+  pbm: image('PBM, black and white (pbm)', AVI_ONLY),
+  pgm: image('PGM, greyscale (pgm)', AVI_ONLY),
+  pgmyuv: image('PGMYUV (pgmyuv)', AVI_ONLY),
+  ppm: image('PPM (ppm)', AVI_ONLY),
+  pfm: image('PFM (pfm)', AVI_ONLY),
+  phm: image('PHM (phm)', AVI_ONLY),
+  fits: image('FITS (fits)', AVI_ONLY),
+  sunrast: image('Sun Rasterfile (sunrast)', AVI_ONLY),
+  alias_pix: image('Alias/Wavefront PIX (alias_pix)', AVI_ONLY),
+  xbm: image('X BitMap, black and white (xbm)', AVI_ONLY),
+  xwd: image('X Window Dump (xwd)', AVI_ONLY),
   // Its default DXT compression only takes RGBA.
-  vbn: image('Vizrt Binary Image (vbn)', AVI_ONLY.slice(), () => ['-pix_fmt', 'rgba']),
+  vbn: image('Vizrt Binary Image (vbn)', AVI_ONLY, () => ['-pix_fmt', 'rgba']),
 };
 
 export const DEFAULT_VIDEO_ENCODER = 'libx264';
@@ -593,17 +593,15 @@ export const usesOriginalContainer = (settings: FormatSettings, originalContaine
   );
 
 /**
- * The output filename extension (without leading dot) and optional FFmpeg `-f <muxer>` arguments
- * for a video conversion. Preserves aliased input extensions (e.g. `.m4v`, `.m2ts`, `.mpeg`) when
- * keeping the original container, passing `-f <muxer>` so FFmpeg writes the matching container format.
+ * Output extension (without leading dot) and optional `-f <muxer>` args for writing into `container`.
+ * Preserves aliased input extensions (e.g. `.m4v`, `.m2ts`, `.mpeg`) when keeping the input's own
+ * container, passing `-f <muxer>` so FFmpeg writes the matching container format.
  */
-export const videoOutputFormatOf = (
-  settings: FormatSettings,
+export const containerOutputFormat = (
+  container: Container,
   inputFilename?: string,
-  originalContainer?: OriginalContainer,
 ): { extension: string; formatArgs: string[] } => {
-  const container = videoContainerOf(settings, originalContainer);
-  if (usesOriginalContainer(settings, originalContainer) && inputFilename) {
+  if (inputFilename) {
     const inputExt = extensionOf(inputFilename);
     if (inputExt && inputExt !== container && Object.hasOwn(CONTAINER_ALIASES, inputExt)) {
       const muxer = CONTAINER_MUXERS[container];
@@ -611,6 +609,22 @@ export const videoOutputFormatOf = (
     }
   }
   return { extension: container, formatArgs: [] };
+};
+
+/**
+ * The output filename extension (without leading dot) and optional FFmpeg `-f <muxer>` arguments
+ * for a video conversion.
+ */
+export const videoOutputFormatOf = (
+  settings: FormatSettings,
+  inputFilename?: string,
+  originalContainer?: OriginalContainer,
+): { extension: string; formatArgs: string[] } => {
+  const container = videoContainerOf(settings, originalContainer);
+  return containerOutputFormat(
+    container,
+    usesOriginalContainer(settings, originalContainer) ? inputFilename : undefined,
+  );
 };
 
 /**

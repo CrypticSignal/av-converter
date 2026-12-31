@@ -2,8 +2,6 @@ import { useCallback, useEffect, useRef, useState, type RefObject } from 'react'
 import type { FFmpeg } from '@ffmpeg/ffmpeg';
 import type { FallbackVideoPreviewState } from '../components/converter/VideoPreviewFallback';
 import type { MediaInfoState } from '../components/converter/MediaInfoPanel';
-import { ABORT_GRACE_MS } from '../ffmpeg/convertFile';
-import { supportsCooperativeAbort } from '../ffmpeg/ffmpegFs';
 import { isImageFile, isVideoFile } from '../utils/fileType';
 import { discardOutput } from '../ffmpeg/outputStorage';
 import type { MediaInfo } from '../ffmpeg/probeFile';
@@ -13,11 +11,12 @@ import {
   shouldAutoGeneratePreview,
   type PreviewMode,
 } from '../ffmpeg/videoPreview';
+import type { AbortFFmpegJob } from './useFFmpegWorker';
 
 interface UseFallbackVideoPreviewOptions {
   ffmpegRef: RefObject<FFmpeg | null>;
   getFFmpeg: () => FFmpeg;
-  terminateWorker: () => void;
+  abortJob: AbortFFmpegJob;
   isConvertingRef: RefObject<boolean>;
   isManualModeRef: RefObject<boolean>;
   isEditorVisibleRef: RefObject<boolean>;
@@ -31,7 +30,7 @@ interface UseFallbackVideoPreviewOptions {
 export const useFallbackVideoPreview = ({
   ffmpegRef,
   getFFmpeg,
-  terminateWorker,
+  abortJob,
   isConvertingRef,
   isManualModeRef,
   isEditorVisibleRef,
@@ -71,30 +70,8 @@ export const useFallbackVideoPreview = ({
     previewJobRef.current = null;
     previewJobInstanceRef.current = null;
     setFallbackPreview(nextState);
-    if (!controller && !pendingJob) return;
-
-    const terminateIfSameWorker = () => {
-      if (!jobInstance || ffmpegRef.current === jobInstance) terminateWorker();
-    };
-
-    if (controller && supportsCooperativeAbort()) {
-      controller.abort();
-      if (pendingJob) {
-        let timedOut = false;
-        let timer: ReturnType<typeof setTimeout> | undefined;
-        await Promise.race([
-          pendingJob,
-          new Promise<void>(resolve => {
-            timer = setTimeout(() => { timedOut = true; resolve(); }, ABORT_GRACE_MS);
-          }),
-        ]);
-        clearTimeout(timer);
-        if (timedOut) terminateIfSameWorker();
-      }
-    } else if (pendingJob) {
-      terminateIfSameWorker();
-    }
-  }, [ffmpegRef, terminateWorker]);
+    await abortJob(controller, pendingJob, jobInstance);
+  }, [abortJob]);
 
   /** Immediately clear preview tracking during a full worker teardown. */
   const teardownPreview = useCallback(() => {

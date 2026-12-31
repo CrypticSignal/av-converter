@@ -19,13 +19,17 @@ export const useBatchedLogs = (maxChars = DEFAULT_MAX_LOG_CHARS) => {
     }
   }, []);
 
-  const flushPendingLogs = useCallback(() => {
-    cancelScheduledLogFlush();
+  const commitBufferedLogs = useCallback(() => {
     const buffered = pendingLogsRef.current;
     if (!buffered) return;
     pendingLogsRef.current = '';
     setLogs(previous => (previous + buffered).slice(-maxChars));
-  }, [cancelScheduledLogFlush, maxChars]);
+  }, [maxChars]);
+
+  const flushPendingLogs = useCallback(() => {
+    cancelScheduledLogFlush();
+    commitBufferedLogs();
+  }, [cancelScheduledLogFlush, commitBufferedLogs]);
 
   const appendLog = useCallback((message: string) => {
     pendingLogsRef.current += `${message}\n`;
@@ -35,13 +39,10 @@ export const useBatchedLogs = (maxChars = DEFAULT_MAX_LOG_CHARS) => {
     if (logFlushFrameRef.current === null) {
       logFlushFrameRef.current = requestAnimationFrame(() => {
         logFlushFrameRef.current = null;
-        const buffered = pendingLogsRef.current;
-        if (!buffered) return;
-        pendingLogsRef.current = '';
-        setLogs(previous => (previous + buffered).slice(-maxChars));
+        commitBufferedLogs();
       });
     }
-  }, [maxChars]);
+  }, [commitBufferedLogs, maxChars]);
 
   const clearLogs = useCallback(() => {
     cancelScheduledLogFlush();

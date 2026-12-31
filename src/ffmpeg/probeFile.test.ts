@@ -1,15 +1,17 @@
 import { describe, expect, it } from 'vitest';
 import {
-  applyBitrateMode,
   classifyStreamBitrateMode,
   detectMp3HeaderBitrateMode,
   detectX26xBitrateMode,
   estimateBitrateFromPackets,
+  parsePacketsCompact,
+  type PacketSample,
+} from './bitrateMode';
+import {
+  applyBitrateMode,
   parseIdrFlagsFromTrace,
   parseKeyframesOutput,
-  parsePacketsCompact,
   parseProbeOutput,
-  type PacketSample,
 } from './probeFile';
 
 const PROBE_JSON = JSON.stringify({

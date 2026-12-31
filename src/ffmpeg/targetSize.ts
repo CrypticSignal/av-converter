@@ -115,10 +115,6 @@ export const SIZE_METHOD_MAP: Record<SizeConstrainingMethod, SizeMethodInfo> = O
 export interface EncoderRateControlCaps {
   /** Whether the WASM build of this encoder supports 2-pass encoding. */
   supportsTwoPass: boolean;
-  /** Whether Capped CRF uses explicit VBV buffer sizing (-bufsize / buf-sz). */
-  cappedCrfUsesBufsize: boolean;
-  /** Whether Strict CBR uses explicit VBV buffer sizing (-bufsize / buf-sz). */
-  strictCbrUsesBufsize: boolean;
   /**
    * Whether Strict CBR pads quiet scenes with filler bits to maintain exact constant bitrate
    * (true for libx264 nal-hrd=cbr and libx265 strict-cbr=1; false for VP9, VP8, libaom, SVT-AV1).
@@ -128,12 +124,9 @@ export interface EncoderRateControlCaps {
   defaultVbvInit: number;
   /** Supports rc-lookahead frames (x264 / x265). */
   supportsRcLookahead: boolean;
-  defaultRcLookahead: number;
   /** Supports qcomp quantizer curve compression (x264 / x265). */
   supportsQcomp: boolean;
   defaultQcomp: number;
-  /** Supports keyframe interval (-g). */
-  supportsGop: boolean;
   /** Optional note explaining encoder-specific 2-pass constraints in WebAssembly. */
   twoPassUnavailableReason?: string;
   /** Optional warning when 1-pass Capped CRF (Constrained Quality) can overshoot -b:v on complex scenes. */
@@ -142,101 +135,47 @@ export interface EncoderRateControlCaps {
 
 const DEFAULT_ENCODER_CAPS: EncoderRateControlCaps = {
   supportsTwoPass: true,
-  cappedCrfUsesBufsize: true,
-  strictCbrUsesBufsize: true,
   strictCbrPadsFiller: false,
-  // libavcodec/encode.c defaults rc_initial_buffer_occupancy to 3/4 of rc_buffer_size.
+  // libavcodec/encode.c defaults rc_initial_buffer_occupancy to 3/4 of rc_buffer_size when -bufsize is set.
   defaultVbvInit: 0.75,
   supportsRcLookahead: false,
-  defaultRcLookahead: 40,
   supportsQcomp: false,
   defaultQcomp: 0.6,
-  supportsGop: true,
 };
 
+const capsWith = (overrides: Partial<EncoderRateControlCaps> = {}): EncoderRateControlCaps => ({
+  ...DEFAULT_ENCODER_CAPS,
+  ...overrides,
+});
+
 export const ENCODER_RATE_CONTROL_CAPS: Record<string, EncoderRateControlCaps> = {
-  libx264: {
-    supportsTwoPass: true,
-    cappedCrfUsesBufsize: true,
-    strictCbrUsesBufsize: true,
+  libx264: capsWith({
     strictCbrPadsFiller: true,
-    // FFmpeg's libavcodec/encode.c sets rc_initial_buffer_occupancy = 3/4 * rc_buffer_size when -bufsize is set.
-    defaultVbvInit: 0.75,
     supportsRcLookahead: true,
-    defaultRcLookahead: 40,
     supportsQcomp: true,
-    defaultQcomp: 0.6,
-    supportsGop: true,
-  },
-  libx265: {
-    supportsTwoPass: true,
-    cappedCrfUsesBufsize: true,
-    strictCbrUsesBufsize: true,
+  }),
+  libx265: capsWith({
     strictCbrPadsFiller: true,
-    // Passing -maxrate/-bufsize propagates to x265 with FFmpeg's 0.75 rc_initial_buffer_occupancy default.
-    defaultVbvInit: 0.75,
     supportsRcLookahead: true,
-    defaultRcLookahead: 20,
     supportsQcomp: true,
-    defaultQcomp: 0.6,
-    supportsGop: true,
-  },
-  'libvpx-vp9': {
-    supportsTwoPass: true,
-    cappedCrfUsesBufsize: true,
-    strictCbrUsesBufsize: true,
-    strictCbrPadsFiller: false,
-    defaultVbvInit: 0.75,
-    supportsRcLookahead: false,
-    defaultRcLookahead: 40,
-    supportsQcomp: false,
-    defaultQcomp: 0.6,
-    supportsGop: true,
+  }),
+  'libvpx-vp9': capsWith({
     cappedCrfMayOvershoot: 'VP9 1-pass Constrained Quality (-crf with -b:v) can overshoot the bitrate cap on complex scenes. For a strict size limit, use CRF-First + 2-Pass Fallback, 2-Pass ABR, or Strict CBR (VP9 CBR does not pad quiet scenes).',
-  },
-  libvpx: {
-    supportsTwoPass: true,
-    cappedCrfUsesBufsize: true,
-    strictCbrUsesBufsize: true,
-    strictCbrPadsFiller: false,
-    defaultVbvInit: 0.75,
-    supportsRcLookahead: false,
-    defaultRcLookahead: 40,
-    supportsQcomp: false,
-    defaultQcomp: 0.6,
-    supportsGop: true,
-  },
-  'libaom-av1': {
+  }),
+  libvpx: capsWith(),
+  'libaom-av1': capsWith({
     // Built with CONFIG_REALTIME_ONLY in vendor/ffmpeg-core; realtime usage is 1-pass only.
     supportsTwoPass: false,
-    cappedCrfUsesBufsize: true,
-    strictCbrUsesBufsize: true,
-    strictCbrPadsFiller: false,
-    defaultVbvInit: 0.75,
-    supportsRcLookahead: false,
-    defaultRcLookahead: 40,
-    supportsQcomp: false,
-    defaultQcomp: 0.6,
-    supportsGop: true,
     twoPassUnavailableReason: 'AV1 (libaom) is built in realtime mode in the browser, so 2-pass methods are unavailable.',
     cappedCrfMayOvershoot: 'AV1 (libaom) realtime 1-pass Constrained Quality can overshoot -b:v on complex scenes. For a strict size limit, use Strict CBR (libaom CBR does not pad quiet scenes) or Hard Cutoff (-fs).',
-  },
-  libsvtav1: {
-    // Vendored SVT-AV1 v1.2.1 does not support FFmpeg -pass 1/2.
+  }),
+  libsvtav1: capsWith({
+    // Vendored SVT-AV1 v1.2.1 does not support FFmpeg -pass 1/2, uses buf-sz in both Capped CRF
+    // (mbr) and CBR (rc=2), and ignores FFmpeg's rc_initial_buffer_occupancy (defaulting buf-initial-sz to 90%).
     supportsTwoPass: false,
-    // SVT-AV1 v1.2.1 uses maximum_buffer_size_ms (buf-sz) in both Capped CRF (mbr) and CBR (rc=2).
-    cappedCrfUsesBufsize: true,
-    strictCbrUsesBufsize: true,
-    strictCbrPadsFiller: false,
-    // libsvtav1 ignores FFmpeg's rc_initial_buffer_occupancy and defaults buf-initial-sz to 90% of buf-sz.
     defaultVbvInit: 0.9,
-    supportsRcLookahead: false,
-    defaultRcLookahead: 40,
-    supportsQcomp: false,
-    defaultQcomp: 0.6,
-    supportsGop: true,
     twoPassUnavailableReason: 'This browser build of SVT-AV1 supports single-pass methods (Capped CRF via -maxrate/buf-sz, ABR, Strict CBR, and -fs).',
-  },
+  }),
 };
 
 export const encoderRateControlCaps = (encoderName: string): EncoderRateControlCaps =>
@@ -333,6 +272,50 @@ export const defaultRcLookaheadFrames = (encoderName: string, settings: FormatSe
 };
 
 const MP3_VBR_KBPS = [245, 225, 190, 175, 165, 130, 115, 100, 85, 65];
+export const FALLBACK_AUDIO_BPS = 160_000;
+
+/**
+ * Estimate average bitrate (bits/sec) for one encoded audio track from its format name,
+ * FFmpeg arguments, and settings. Shared by output size estimation and target-size budgeting.
+ */
+export const estimateEncodedAudioBps = (
+  format: string | undefined,
+  args: readonly string[] | undefined,
+  settings: FormatSettings,
+): number => {
+  if (format === 'WAV' || format === 'PCM') {
+    const bitDepth = Number(settings.wavBitDepth) || 16;
+    // Stereo 44.1 kHz PCM baseline.
+    return 44_100 * 2 * bitDepth;
+  }
+  if (format === 'FLAC' || format === 'ALAC' || format === 'CAF') return 760_000;
+  if (format === 'MKA') return 192_000;
+  if (format === 'MP3' && settings.mp3EncodingType === 'vbr') {
+    return (MP3_VBR_KBPS[Number(settings.mp3VbrSetting)] ?? 190) * 1000;
+  }
+  if (format === 'Vorbis' && settings.vorbisEncodingType === 'vbr') {
+    return (64 + (Number(settings.vorbisQuality) || 6) * 24) * 1000;
+  }
+  if (args) {
+    const bitrateIdx = args.indexOf('-b:a');
+    const match = bitrateIdx !== -1 ? args[bitrateIdx + 1]?.match(/^(\d+)k$/i) : null;
+    if (match) return Number(match[1]) * 1000;
+
+    // Fixed-audio containers (e.g. DV/MXF 16-bit 48 kHz PCM, AMV IMA ADPCM, RoQ DPCM).
+    const codecIdx = args.indexOf('-c:a');
+    const audioCodec = codecIdx !== -1 ? args[codecIdx + 1] : '';
+    if (audioCodec.startsWith('pcm_')) {
+      const bitDepth = audioCodec === 'pcm_s16le' ? 16 : (Number(settings.wavBitDepth) || 16);
+      const arIdx = args.indexOf('-ar');
+      const sampleRate = arIdx !== -1 ? (Number(args[arIdx + 1]) || 48_000) : 44_100;
+      return sampleRate * 2 * bitDepth;
+    }
+    if (audioCodec === 'flac' || audioCodec === 'alac') return 760_000;
+    if (audioCodec === 'adpcm_ima_amv') return 88_000;
+    if (audioCodec === 'roq_dpcm') return 352_000;
+  }
+  return FALLBACK_AUDIO_BPS;
+};
 
 /**
  * Resolve total output audio bitrate in kbps for target-size video bitrate budgeting.
@@ -356,50 +339,56 @@ export const resolveAudioBudgetKbps = (
 
   const tracks = Math.max(1, outputAudioTracks);
   if (settings.videoAudio === 'copy' && !containerInfo.noAudioCopy) {
-    if (audioBitrateBps && audioBitrateBps > 0) return Math.round(audioBitrateBps / 1000);
-    return 160 * tracks;
+    return audioBitrateBps && audioBitrateBps > 0 ? Math.round(audioBitrateBps / 1000) : 160 * tracks;
   }
 
   const encoding = videoAudioEncodingOf(settings, originalContainer);
   if (!encoding) return 0;
-
-  if (encoding.format === 'MP3' && settings.mp3EncodingType === 'vbr') {
-    return (MP3_VBR_KBPS[Number(settings.mp3VbrSetting)] ?? 190) * tracks;
-  }
-  if (encoding.format === 'Vorbis' && settings.vorbisEncodingType === 'vbr') {
-    return (64 + (Number(settings.vorbisQuality) || 6) * 24) * tracks;
-  }
-
-  const bitrateIdx = encoding.args.indexOf('-b:a');
-  if (bitrateIdx !== -1) {
-    const match = encoding.args[bitrateIdx + 1]?.match(/^(\d+)k$/i);
-    if (match) return Number(match[1]) * tracks;
-  }
-
-  const codecIdx = encoding.args.indexOf('-c:a');
-  const audioCodec = codecIdx !== -1 ? encoding.args[codecIdx + 1] : '';
-  if (audioCodec.startsWith('pcm_')) {
-    const bitDepth = Number(settings.wavBitDepth) || 16;
-    const arIdx = encoding.args.indexOf('-ar');
-    const sampleRate = arIdx !== -1 ? (Number(encoding.args[arIdx + 1]) || 48_000) : 44_100;
-    return Math.round((sampleRate * 2 * bitDepth) / 1000) * tracks;
-  }
-  if (audioCodec === 'flac' || audioCodec === 'alac') return 760 * tracks;
-  if (audioCodec === 'adpcm_ima_amv') return 88 * tracks;
-  if (audioCodec === 'roq_dpcm') return 352 * tracks;
-  return 160 * tracks;
+  return Math.round(estimateEncodedAudioBps(encoding.format, encoding.args, settings) / 1000) * tracks;
 };
 
-const parseOptionalPositive = (raw: string | undefined): number | undefined => {
+/** Budget-derived target-size fields cleared whenever Target Size or Size Unit changes. */
+export const TARGET_SIZE_BUDGET_RESET = {
+  videoTargetHeadroom: '',
+  videoTargetBitrate: '',
+  videoTargetMaxrate: '',
+  videoTargetBufsize: '',
+  videoTargetFsMb: '',
+} as const satisfies Partial<FormatSettings>;
+
+/** All target-size rate-control overrides, shared between `hasCustomOverrides` and "Reset defaults". */
+export const TARGET_SIZE_RATE_CONTROL_RESET = {
+  ...TARGET_SIZE_BUDGET_RESET,
+  videoTargetVbvInitEnabled: false,
+  videoTargetVbvInit: '',
+  videoTargetRcLookaheadEnabled: false,
+  videoTargetRcLookahead: '',
+  videoTargetQcompEnabled: false,
+  videoTargetQcomp: '',
+  videoTargetGopEnabled: false,
+  videoTargetGop: '',
+} as const satisfies Partial<FormatSettings>;
+
+const RATE_CONTROL_OVERRIDE_KEYS = Object.keys(TARGET_SIZE_RATE_CONTROL_RESET) as (keyof typeof TARGET_SIZE_RATE_CONTROL_RESET)[];
+
+const parseOptionalNumber = (raw: string | undefined, allowZero = false): number | undefined => {
   if (!raw || !raw.trim()) return undefined;
   const n = Number(raw.trim());
-  return Number.isFinite(n) && n > 0 ? n : undefined;
+  return Number.isFinite(n) && (allowZero ? n >= 0 : n > 0) ? n : undefined;
 };
 
-const parseOptionalNonNegative = (raw: string | undefined): number | undefined => {
-  if (!raw || !raw.trim()) return undefined;
-  const n = Number(raw.trim());
-  return Number.isFinite(n) && n >= 0 ? n : undefined;
+const clamp = (value: number, min: number, max: number): number => Math.max(min, Math.min(max, value));
+
+const resolveToggledOverride = (
+  enabled: boolean,
+  raw: string | undefined,
+  defaultValue: number,
+  normalize: (value: number) => number,
+  allowZero = false,
+): number | undefined => {
+  if (!enabled) return undefined;
+  const parsed = parseOptionalNumber(raw, allowZero);
+  return parsed !== undefined ? normalize(parsed) : defaultValue;
 };
 
 export interface TargetSizeContext {
@@ -466,7 +455,7 @@ export interface ResolvedTargetSizeParams {
   defaultFsMb: number;
   fsMb: number;
   fsBytes: number;
-  /** Whether VBV bufsize & vbv-init apply to this encoder + method. */
+  /** Whether VBV bufsize & vbv-init apply to this method. */
   usesBufsize: boolean;
   /** Whether Strict CBR pads quiet scenes with filler bits (libx264/libx265) vs capping without padding. */
   strictCbrPadsFiller: boolean;
@@ -496,30 +485,30 @@ export const resolveTargetSizeParams = ({
   const caps = encoderRateControlCaps(encoderName);
 
   const defaultHeadroom = defaultHeadroomPercent(container);
-  const parsedHeadroom = parseOptionalNonNegative(settings.videoTargetHeadroom);
+  const parsedHeadroom = parseOptionalNumber(settings.videoTargetHeadroom, true);
   const headroom = parsedHeadroom !== undefined ? Math.min(50, parsedHeadroom) : defaultHeadroom;
 
   const dur = Math.max(clipDurationSec, 0.1);
   const usableTotalKb = targetMb * (1 - headroom / 100) * multiplierM;
-  const audioKb = audioKbps * dur;
-  const rawVideoBudgetKb = usableTotalKb - audioKb;
+  const rawVideoBudgetKb = usableTotalKb - audioKbps * dur;
   const audioExceedsBudget = rawVideoBudgetKb <= 0;
   const videoBudgetKb = Math.max(0, rawVideoBudgetKb);
 
   const bufferWindowSec = defaultBufferWindowSec(dur, method);
-  const usesBufsize = (method === 'capped-crf' && caps.cappedCrfUsesBufsize)
-    || (method === 'strict-cbr' && caps.strictCbrUsesBufsize);
+  const usesBufsize = method === 'capped-crf' || method === 'strict-cbr';
 
   const vbvInitEnabled = Boolean(settings.videoTargetVbvInitEnabled);
   const defaultVbvInit = caps.defaultVbvInit;
-  const vbvInitOverride = parseOptionalPositive(settings.videoTargetVbvInit);
-  const vbvInit = vbvInitEnabled
-    ? (vbvInitOverride !== undefined ? Math.max(0.01, Math.min(1, Math.round(vbvInitOverride * 100) / 100)) : defaultVbvInit)
-    : undefined;
+  const vbvInit = resolveToggledOverride(
+    vbvInitEnabled,
+    settings.videoTargetVbvInit,
+    defaultVbvInit,
+    v => clamp(Math.round(v * 100) / 100, 0.01, 1),
+  );
   const effectiveVbvInit = vbvInit ?? defaultVbvInit;
 
   const defaultVideoBitrateKbps = Math.max(10, Math.floor(videoBudgetKb / dur));
-  const videoBitrateOverride = parseOptionalPositive(settings.videoTargetBitrate);
+  const videoBitrateOverride = parseOptionalNumber(settings.videoTargetBitrate);
   const videoBitrateKbps = videoBitrateOverride !== undefined
     ? Math.max(10, Math.round(videoBitrateOverride))
     : defaultVideoBitrateKbps;
@@ -534,62 +523,58 @@ export const resolveTargetSizeParams = ({
   const defaultMaxrateKbps = method === 'strict-cbr' && caps.strictCbrPadsFiller
     ? defaultVideoBitrateKbps
     : Math.max(10, Math.floor(videoBudgetKb / (dur + vbvReserveSec)));
-  const maxrateOverride = parseOptionalPositive(settings.videoTargetMaxrate);
+  const maxrateOverride = parseOptionalNumber(settings.videoTargetMaxrate);
   const maxrateKbps = maxrateOverride !== undefined
     ? Math.max(10, Math.round(maxrateOverride))
     : defaultMaxrateKbps;
 
   // bufsize = maxrate * B (floored so default VBV ceiling never rounds above the video budget).
   const defaultBufsizeKb = Math.max(10, Math.floor(maxrateKbps * bufferWindowSec));
-  const bufsizeOverride = parseOptionalPositive(settings.videoTargetBufsize);
+  const bufsizeOverride = parseOptionalNumber(settings.videoTargetBufsize);
   const bufsizeKb = bufsizeOverride !== undefined
     ? Math.max(10, Math.round(bufsizeOverride))
     : defaultBufsizeKb;
 
   const rcLookaheadEnabled = Boolean(settings.videoTargetRcLookaheadEnabled);
   const defaultRcLookahead = defaultRcLookaheadFrames(encoderName, settings);
-  const rcLookaheadOverride = parseOptionalNonNegative(settings.videoTargetRcLookahead);
-  const rcLookahead = rcLookaheadEnabled
-    ? (rcLookaheadOverride !== undefined ? Math.max(0, Math.min(250, Math.round(rcLookaheadOverride))) : defaultRcLookahead)
-    : undefined;
+  const rcLookahead = resolveToggledOverride(
+    rcLookaheadEnabled,
+    settings.videoTargetRcLookahead,
+    defaultRcLookahead,
+    v => clamp(Math.round(v), 0, 250),
+    true,
+  );
 
   const qcompEnabled = Boolean(settings.videoTargetQcompEnabled);
   const defaultQcomp = caps.defaultQcomp;
-  const qcompOverride = parseOptionalNonNegative(settings.videoTargetQcomp);
-  const qcomp = qcompEnabled
-    ? (qcompOverride !== undefined ? Math.max(0, Math.min(1, Math.round(qcompOverride * 100) / 100)) : defaultQcomp)
-    : undefined;
+  const qcomp = resolveToggledOverride(
+    qcompEnabled,
+    settings.videoTargetQcomp,
+    defaultQcomp,
+    v => clamp(Math.round(v * 100) / 100, 0, 1),
+    true,
+  );
 
   const gopEnabled = Boolean(settings.videoTargetGopEnabled);
   const defaultGop = defaultGopFrames(encoderName, fps);
-  const gopOverride = parseOptionalPositive(settings.videoTargetGop);
-  const gop = gopEnabled
-    ? (gopOverride !== undefined ? Math.max(1, Math.round(gopOverride)) : defaultGop)
-    : undefined;
+  const gop = resolveToggledOverride(
+    gopEnabled,
+    settings.videoTargetGop,
+    defaultGop,
+    v => Math.max(1, Math.round(v)),
+  );
 
   // FFmpeg's -fs stops muxing new packets once written bytes >= limit, then writes the container trailer
   // (e.g. MP4 moov atom), so reserve a small container margin to keep the final file under targetMb.
   const fsMargin = Math.min(0.15, typicalContainerOverhead(container) + 0.01);
   const defaultFsMb = Math.max(0.05, Math.floor(targetMb * (1 - fsMargin) * 100) / 100);
-  const fsMbOverride = parseOptionalPositive(settings.videoTargetFsMb);
-  const fsMb = fsMbOverride !== undefined ? fsMbOverride : defaultFsMb;
+  const fsMb = parseOptionalNumber(settings.videoTargetFsMb) ?? defaultFsMb;
   const fsBytes = Math.max(1024, Math.round(fsMb * bytesPerMb));
 
-  const hasCustomOverrides = Boolean(
-    settings.videoTargetHeadroom.trim()
-    || settings.videoTargetBitrate.trim()
-    || settings.videoTargetMaxrate.trim()
-    || settings.videoTargetBufsize.trim()
-    || vbvInitEnabled
-    || settings.videoTargetVbvInit.trim()
-    || rcLookaheadEnabled
-    || settings.videoTargetRcLookahead.trim()
-    || qcompEnabled
-    || settings.videoTargetQcomp.trim()
-    || gopEnabled
-    || settings.videoTargetGop.trim()
-    || settings.videoTargetFsMb.trim(),
-  );
+  const hasCustomOverrides = RATE_CONTROL_OVERRIDE_KEYS.some(key => {
+    const value = settings[key];
+    return typeof value === 'boolean' ? value : value.trim() !== '';
+  });
 
   return {
     method,
@@ -705,6 +690,34 @@ const optionalX26xEntries = (
 };
 
 /**
+ * Passing -maxrate and -bufsize directly propagates to x265 AND populates FFmpeg CPB metadata.
+ * When vbv-init is enabled, use -rc_init_occupancy (>1000 bits) so even 0.9 isn't overwritten
+ * by libx265.c's 0.75 fallback; fall back to vbv-init in -x265-params for tiny buffers.
+ */
+const x265VbvInit = (params: ResolvedTargetSizeParams): { flagArgs: string[]; useParamVbvInit: boolean } => {
+  if (params.vbvInit === undefined) return { flagArgs: [], useParamVbvInit: false };
+  const occBits = Math.round(params.vbvInit * params.bufsizeKb * 1000);
+  return occBits > 1000
+    ? { flagArgs: ['-rc_init_occupancy', String(occBits)], useParamVbvInit: false }
+    : { flagArgs: [], useParamVbvInit: true };
+};
+
+/** Build SVT-AV1 VBV buffer params (`buf-sz`, optional `buf-initial-sz`), clamped to 20..10000 ms. */
+const svtAv1BufParams = (params: ResolvedTargetSizeParams, rateKbps: number): string[] => {
+  const bufMs = clamp(Math.round((params.bufsizeKb / Math.max(1, rateKbps)) * 1000), 20, 10_000);
+  const entries = [`buf-sz=${bufMs}`];
+  if (params.vbvInit !== undefined) {
+    entries.push(`buf-initial-sz=${clamp(Math.round(bufMs * params.vbvInit), 20, bufMs)}`);
+  }
+  return entries;
+};
+
+const vpxInitOccupancyArgs = (params: ResolvedTargetSizeParams): string[] =>
+  params.vbvInit !== undefined
+    ? ['-rc_init_occupancy', String(Math.max(1000, Math.round(params.vbvInit * params.bufsizeKb * 1000)))]
+    : [];
+
+/**
  * Transform an encoder's default CRF args into the exact rate-control arguments for a given
  * target-size method and pass variant.
  */
@@ -714,81 +727,49 @@ export const applyTargetSizeToEncoderArgs = (
   params: ResolvedTargetSizeParams,
   variant: TargetSizePassVariant,
 ): string[] => {
-  const caps = encoderRateControlCaps(encoderName);
-  const gopArgs = caps.supportsGop && params.gop !== undefined ? ['-g', String(params.gop)] : [];
+  const gopArgs = params.gop !== undefined ? ['-g', String(params.gop)] : [];
 
   // Pure CRF (used for Pass 1 of CRF-First + 2-Pass Fallback, or Hard Cutoff -fs).
   if (variant === 'crf-pure' || variant === 'hard-cutoff') {
-    let args = [...baseEncoderArgs, ...gopArgs];
+    const args = [...baseEncoderArgs, ...gopArgs];
     const entries = optionalX26xEntries(params, { includeQcomp: true });
-    if (encoderName === 'libx264') {
-      args = mergeColonParams(args, '-x264-params', entries);
-    } else if (encoderName === 'libx265') {
-      args = mergeColonParams(args, '-x265-params', entries);
-    }
+    if (encoderName === 'libx264') return mergeColonParams(args, '-x264-params', entries);
+    if (encoderName === 'libx265') return mergeColonParams(args, '-x265-params', entries);
     return args;
   }
 
   // Single-Pass Capped CRF.
   if (variant === 'capped-crf') {
     if (encoderName === 'libx264') {
-      let args = [
-        ...baseEncoderArgs,
-        '-maxrate', `${params.maxrateKbps}k`,
-        '-bufsize', `${params.bufsizeKb}k`,
-        ...gopArgs,
-      ];
-      args = mergeColonParams(args, '-x264-params', optionalX26xEntries(params, {
-        includeVbvInit: true,
-        includeQcomp: true,
-      }));
-      return args;
+      return mergeColonParams(
+        [...baseEncoderArgs, '-maxrate', `${params.maxrateKbps}k`, '-bufsize', `${params.bufsizeKb}k`, ...gopArgs],
+        '-x264-params',
+        optionalX26xEntries(params, { includeVbvInit: true, includeQcomp: true }),
+      );
     }
     if (encoderName === 'libx265') {
-      // Passing -maxrate and -bufsize directly propagates to x265 AND populates FFmpeg CPB metadata.
-      // When vbv-init is enabled, use -rc_init_occupancy (>1000 bits) so even 0.9 isn't overwritten by libx265.c's 0.75 fallback.
-      const occBits = params.vbvInit !== undefined ? Math.round(params.vbvInit * params.bufsizeKb * 1000) : 0;
-      const useRcInitOcc = params.vbvInit !== undefined && occBits > 1000;
-      let args = [
-        ...baseEncoderArgs,
-        '-maxrate', `${params.maxrateKbps}k`,
-        '-bufsize', `${params.bufsizeKb}k`,
-        ...(useRcInitOcc ? ['-rc_init_occupancy', String(occBits)] : []),
-        ...gopArgs,
-      ];
-      args = mergeColonParams(args, '-x265-params', optionalX26xEntries(params, {
-        includeVbvInit: params.vbvInit !== undefined && !useRcInitOcc,
-        includeQcomp: true,
-      }));
-      return args;
+      const { flagArgs, useParamVbvInit } = x265VbvInit(params);
+      return mergeColonParams(
+        [...baseEncoderArgs, '-maxrate', `${params.maxrateKbps}k`, '-bufsize', `${params.bufsizeKb}k`, ...flagArgs, ...gopArgs],
+        '-x265-params',
+        optionalX26xEntries(params, { includeVbvInit: useParamVbvInit, includeQcomp: true }),
+      );
     }
     if (encoderName === 'libsvtav1') {
-      // libsvtav1 maps -maxrate -> mbr and parses buf-sz / buf-initial-sz (clamped to 20..10000 ms).
-      const bufMs = Math.max(20, Math.min(10_000, Math.round((params.bufsizeKb / Math.max(1, params.maxrateKbps)) * 1000)));
-      const svtEntries = [`buf-sz=${bufMs}`];
-      if (params.vbvInit !== undefined) {
-        const initMs = Math.max(20, Math.min(bufMs, Math.round(bufMs * params.vbvInit)));
-        svtEntries.push(`buf-initial-sz=${initMs}`);
-      }
-      let args = [
-        ...baseEncoderArgs,
-        '-maxrate', `${params.maxrateKbps}k`,
-        ...gopArgs,
-      ];
-      args = mergeColonParams(args, '-svtav1-params', svtEntries);
-      return args;
+      // libsvtav1 maps -maxrate -> mbr and parses buf-sz / buf-initial-sz.
+      return mergeColonParams(
+        [...baseEncoderArgs, '-maxrate', `${params.maxrateKbps}k`, ...gopArgs],
+        '-svtav1-params',
+        svtAv1BufParams(params, params.maxrateKbps),
+      );
     }
     // VP9 / VP8 / libaom-av1: 1-pass Constrained Quality uses -crf + -b:v <cap>k + -bufsize.
     // Note: -maxrate is omitted because libvpxenc.c / libaomenc.c only use it for 2-pass maxsection_pct.
-    const stripped = stripFlags(baseEncoderArgs, new Set(['-b:v']));
-    const initOccupancyArgs = params.vbvInit !== undefined
-      ? ['-rc_init_occupancy', String(Math.max(1000, Math.round(params.vbvInit * params.bufsizeKb * 1000)))]
-      : [];
     return [
-      ...stripped,
+      ...stripFlags(baseEncoderArgs, new Set(['-b:v'])),
       '-b:v', `${params.maxrateKbps}k`,
       '-bufsize', `${params.bufsizeKb}k`,
-      ...initOccupancyArgs,
+      ...vpxInitOccupancyArgs(params),
       ...gopArgs,
     ];
   }
@@ -798,57 +779,33 @@ export const applyTargetSizeToEncoderArgs = (
     const stripped = stripFlags(baseEncoderArgs, new Set(['-crf', '-b:v']));
     const rateKbps = params.maxrateKbps;
     if (encoderName === 'libx264') {
-      let args = [
-        '-b:v', `${rateKbps}k`,
-        '-minrate', `${rateKbps}k`,
-        '-maxrate', `${rateKbps}k`,
-        '-bufsize', `${params.bufsizeKb}k`,
-        ...stripped,
-        ...gopArgs,
-      ];
-      args = mergeColonParams(args, '-x264-params', [
-        'nal-hrd=cbr',
-        ...optionalX26xEntries(params, { includeVbvInit: true }),
-      ]);
-      return args;
+      return mergeColonParams(
+        ['-b:v', `${rateKbps}k`, '-minrate', `${rateKbps}k`, '-maxrate', `${rateKbps}k`, '-bufsize', `${params.bufsizeKb}k`, ...stripped, ...gopArgs],
+        '-x264-params',
+        ['nal-hrd=cbr', ...optionalX26xEntries(params, { includeVbvInit: true })],
+      );
     }
     if (encoderName === 'libx265') {
-      const occBits = params.vbvInit !== undefined ? Math.round(params.vbvInit * params.bufsizeKb * 1000) : 0;
-      const useRcInitOcc = params.vbvInit !== undefined && occBits > 1000;
-      let args = [
-        '-b:v', `${rateKbps}k`,
-        '-maxrate', `${rateKbps}k`,
-        '-bufsize', `${params.bufsizeKb}k`,
-        ...(useRcInitOcc ? ['-rc_init_occupancy', String(occBits)] : []),
-        ...stripped,
-        ...gopArgs,
-      ];
-      args = mergeColonParams(args, '-x265-params', [
-        'strict-cbr=1',
-        ...optionalX26xEntries(params, { includeVbvInit: params.vbvInit !== undefined && !useRcInitOcc }),
-      ]);
-      return args;
+      const { flagArgs, useParamVbvInit } = x265VbvInit(params);
+      return mergeColonParams(
+        ['-b:v', `${rateKbps}k`, '-maxrate', `${rateKbps}k`, '-bufsize', `${params.bufsizeKb}k`, ...flagArgs, ...stripped, ...gopArgs],
+        '-x265-params',
+        ['strict-cbr=1', ...optionalX26xEntries(params, { includeVbvInit: useParamVbvInit })],
+      );
     }
     if (encoderName === 'libsvtav1') {
-      const bufMs = Math.max(20, Math.min(10_000, Math.round((params.bufsizeKb / Math.max(1, rateKbps)) * 1000)));
-      const svtEntries = ['rc=2', `buf-sz=${bufMs}`];
-      if (params.vbvInit !== undefined) {
-        const initMs = Math.max(20, Math.min(bufMs, Math.round(bufMs * params.vbvInit)));
-        svtEntries.push(`buf-initial-sz=${initMs}`);
-      }
-      let args = ['-b:v', `${rateKbps}k`, ...stripped, ...gopArgs];
-      args = mergeColonParams(args, '-svtav1-params', svtEntries);
-      return args;
+      return mergeColonParams(
+        ['-b:v', `${rateKbps}k`, ...stripped, ...gopArgs],
+        '-svtav1-params',
+        ['rc=2', ...svtAv1BufParams(params, rateKbps)],
+      );
     }
-    const initOccupancyArgs = params.vbvInit !== undefined
-      ? ['-rc_init_occupancy', String(Math.max(1000, Math.round(params.vbvInit * params.bufsizeKb * 1000)))]
-      : [];
     return [
       '-b:v', `${rateKbps}k`,
       '-minrate', `${rateKbps}k`,
       '-maxrate', `${rateKbps}k`,
       '-bufsize', `${params.bufsizeKb}k`,
-      ...initOccupancyArgs,
+      ...vpxInitOccupancyArgs(params),
       ...stripped,
       ...gopArgs,
     ];
@@ -856,19 +813,18 @@ export const applyTargetSizeToEncoderArgs = (
 
   // 1-Pass ABR and 2-Pass ABR (Pass 1 / Pass 2): -b:v alone (no VBV, avoiding the silent x264 CBR trap).
   const stripped = stripFlags(baseEncoderArgs, new Set(['-crf', '-b:v']));
+  const passNumber = variant === '2pass-1' ? '1' : variant === '2pass-2' ? '2' : undefined;
   let args = ['-b:v', `${params.videoBitrateKbps}k`, ...stripped, ...gopArgs];
 
   if (encoderName === 'libx264') {
     args = mergeColonParams(args, '-x264-params', optionalX26xEntries(params, { includeQcomp: true }));
-    if (variant === '2pass-1') args.push('-pass', '1', '-passlogfile', PASS_LOG_PREFIX);
-    if (variant === '2pass-2') args.push('-pass', '2', '-passlogfile', PASS_LOG_PREFIX);
+    if (passNumber) args.push('-pass', passNumber, '-passlogfile', PASS_LOG_PREFIX);
     return args;
   }
 
   if (encoderName === 'libx265') {
     const x265Entries = optionalX26xEntries(params, { includeQcomp: true });
-    if (variant === '2pass-1') x265Entries.push('pass=1', `stats=${X265_STATS_FILE}`);
-    if (variant === '2pass-2') x265Entries.push('pass=2', `stats=${X265_STATS_FILE}`);
+    if (passNumber) x265Entries.push(`pass=${passNumber}`, `stats=${X265_STATS_FILE}`);
     return mergeColonParams(args, '-x265-params', x265Entries);
   }
 
@@ -877,8 +833,7 @@ export const applyTargetSizeToEncoderArgs = (
   }
 
   // VP9 / VP8 / libaom-av1
-  if (variant === '2pass-1') args.push('-pass', '1', '-passlogfile', PASS_LOG_PREFIX);
-  if (variant === '2pass-2') args.push('-pass', '2', '-passlogfile', PASS_LOG_PREFIX);
+  if (passNumber) args.push('-pass', passNumber, '-passlogfile', PASS_LOG_PREFIX);
   return args;
 };
 
