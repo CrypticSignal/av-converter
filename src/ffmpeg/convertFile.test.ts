@@ -111,7 +111,9 @@ const importFresh = async () => {
   return import('./convertFile');
 };
 
-// Prime Vite's ?url/?worker transform for the vendored WASM cores once outside per-test timeouts.
+// Prime Vite's ?url/?worker transform for the three vendored WASM cores (~109 MB total) once
+// before any test runs. Under parallel Vitest workers this cold transform takes ~5s, which can
+// exceed Vitest's default 5s per-test timeout on the first test; 15s gives headroom on slower CI.
 beforeAll(async () => {
   await import('./convertFile');
 }, 15_000);
