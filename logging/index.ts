@@ -1,14 +1,20 @@
+/**
+ * HTTP service for verified human visit/conversion logging, live online presence tracking,
+ * and the password-protected /visits dashboard.
+ */
 import { existsSync } from 'node:fs';
 import { join } from 'node:path';
 import { pathToFileURL } from 'node:url';
 import express, { type NextFunction, type Request, type Response } from 'express';
 import { parseCookies, SESSION_COOKIE_NAME, VisitsAuth } from './auth.js';
-import { checkHumanRequest, shortString } from './botDetection.js';
-import { parseTimeRange, type VisitFilters, VisitStore } from './db.js';
+import { checkHumanRequest, type HumanCheckResult, shortString } from './botDetection.js';
+import { parseTimeRange, type TimeRange, type VisitFilters, VisitStore } from './db.js';
 import { locate, startGeo } from './geo.js';
 import { isValidPresenceId, PresenceTracker } from './presence.js';
 
 const PORT = Number(process.env.PORT) || 3000;
+
+/** Strict Content Security Policy for /visits: no inline scripts/styles, no framing, self-only assets. */
 const DASHBOARD_CSP = [
     "default-src 'self'",
     "script-src 'self'",
@@ -30,10 +36,10 @@ export interface AppDependencies {
     publicDir?: string;
 }
 
+/** Locate logging/public/ whether running from source (logging/) or compiled output (logging/dist/). */
 const resolvePublicDir = (): string => {
     const sameDir = join(import.meta.dirname, 'public');
-    if (existsSync(sameDir)) return sameDir;
-    return join(import.meta.dirname, '..', 'public');
+    return existsSync(sameDir) ? sameDir : join(import.meta.dirname, '..', 'public');
 };
 
 const queryString = (value: unknown, maxLength = 100): string | undefined => {
@@ -50,6 +56,19 @@ const parseFilters = (query: Request['query']): VisitFilters => ({
     deviceModel: queryString(query.deviceModel),
 });
 
+const parseListQuery = (query: Request['query']): {
+    range: TimeRange;
+    filters: VisitFilters;
+    page: number;
+    pageSize: number;
+} => ({
+    range: parseTimeRange(query.range),
+    filters: parseFilters(query),
+    page: Number(query.page) || 1,
+    pageSize: Number(query.pageSize) || 25,
+});
+
+/** Detect HTTPS behind Nginx (via X-Forwarded-Proto) so Secure cookies still work in local HTTP dev. */
 const isHttpsRequest = (req: Request): boolean => {
     const proto = req.headers['x-forwarded-proto'];
     if (typeof proto === 'string') return proto.split(',')[0].trim().toLowerCase() === 'https';
@@ -71,8 +90,10 @@ export const createApp = ({
 }: AppDependencies): LoggingApp => {
     const app = express();
     app.disable('x-powered-by');
+    // 8kb comfortably fits multi-pass FFmpeg commands while keeping request bodies small.
     app.use(express.json({ limit: '8kb' }));
 
+    // Open Server-Sent Events responses for currently open /visits dashboard tabs.
     const sseClients = new Set<Response>();
 
     const sendSse = (event: Record<string, unknown>) => {
@@ -87,73 +108,80 @@ export const createApp = ({
         }
     };
 
-    const broadcastOnline = () => {
-        sendSse({ type: 'online', onlineCount: presence.count() });
-    };
+    const broadcastOnline = () => sendSse({ type: 'online', onlineCount: presence.count() });
 
     const closeStreams = () => {
         for (const client of sseClients) {
             try {
                 client.end();
             } catch {
-                // Ignore already-closed responses.
+                // Ignore already-closed responses during shutdown.
             }
         }
         sseClients.clear();
     };
 
-    const isAuthenticated = (req: Request): boolean => {
-        const cookies = parseCookies(req.headers.cookie);
-        return auth.verifySessionToken(cookies[SESSION_COOKIE_NAME]);
-    };
+    const sessionTokenOf = (req: Request): string | undefined =>
+        parseCookies(req.headers.cookie)[SESSION_COOKIE_NAME];
 
     const requireAuth = (req: Request, res: Response, next: NextFunction) => {
-        if (!isAuthenticated(req)) {
+        if (!auth.verifySessionToken(sessionTokenOf(req))) {
             res.status(401).json({ error: 'Unauthorized' });
             return;
         }
         next();
     };
 
-    const setDashboardHeaders = (res: Response) => {
+    /**
+     * Validate an ingestion POST request: must be JSON and pass human browser checks.
+     * Non-JSON gets 415; bots/crawlers quietly get 204 so they are never logged in SQLite.
+     */
+    const verifyHumanPost = (req: Request, res: Response): HumanCheckResult | null => {
+        if (!req.is('application/json')) {
+            res.sendStatus(415);
+            return null;
+        }
+        const check = checkHumanRequest(req.headers, req.body?.touch === true);
+        if (!check.ok) {
+            res.sendStatus(204);
+            return null;
+        }
+        return check;
+    };
+
+    const locateRequest = (req: Request) => {
+        // Nginx sets X-Real-IP to the visitor's IP; it is resolved locally and never stored.
+        const realIp = req.headers['x-real-ip'];
+        return locateIp(typeof realIp === 'string' ? realIp : undefined);
+    };
+
+    const sendDashboardAsset = (filename: string) => (_req: Request, res: Response) => {
         res.setHeader('Content-Security-Policy', DASHBOARD_CSP);
         res.setHeader('Cache-Control', 'no-store');
         res.setHeader('X-Content-Type-Options', 'nosniff');
         res.setHeader('Referrer-Policy', 'no-referrer');
+        res.sendFile(join(publicDir, filename));
     };
 
     // -------------------------------------------------------------------------
-    // Public visit ingestion & live presence endpoints (called by the website)
+    // Public ingestion endpoints (called by the website after human interaction)
     // -------------------------------------------------------------------------
 
     app.post('/logging/visit', (req: Request, res: Response) => {
-        if (!req.is('application/json')) {
-            res.sendStatus(415);
-            return;
-        }
-        const isTouch = req.body?.touch === true;
-        const check = checkHumanRequest(req.headers, isTouch);
-        if (!check.ok) {
-            res.sendStatus(204);
-            return;
-        }
+        const check = verifyHumanPost(req, res);
+        if (!check) return;
 
-        // Nginx sets X-Real-IP to the visitor's address; it is looked up locally and never stored.
-        const realIp = req.headers['x-real-ip'];
-        const { city, country } = locateIp(typeof realIp === 'string' ? realIp : undefined);
-        const deviceModel = shortString(req.body?.deviceModel, 'Unknown Device');
-
+        const { city, country } = locateRequest(req);
         const visit = store.recordVisit({
             country,
             city,
             platform: check.platform,
             browser: check.browser,
-            deviceModel,
+            deviceModel: shortString(req.body?.deviceModel, 'Unknown Device'),
         });
 
-        const presenceId = req.body?.presenceId;
-        if (isValidPresenceId(presenceId)) {
-            presence.touch(presenceId);
+        if (isValidPresenceId(req.body?.presenceId)) {
+            presence.touch(req.body.presenceId);
         }
 
         sendSse({ type: 'visit', visit, onlineCount: presence.count() });
@@ -161,18 +189,10 @@ export const createApp = ({
     });
 
     app.post('/logging/heartbeat', (req: Request, res: Response) => {
-        if (!req.is('application/json')) {
-            res.sendStatus(415);
-            return;
-        }
-        const isTouch = req.body?.touch === true;
-        const check = checkHumanRequest(req.headers, isTouch);
-        if (!check.ok) {
-            res.sendStatus(204);
-            return;
-        }
-        const presenceId = req.body?.presenceId;
-        if (isValidPresenceId(presenceId) && presence.touch(presenceId)) {
+        const check = verifyHumanPost(req, res);
+        if (!check) return;
+
+        if (isValidPresenceId(req.body?.presenceId) && presence.touch(req.body.presenceId)) {
             broadcastOnline();
         }
         res.sendStatus(204);
@@ -183,41 +203,31 @@ export const createApp = ({
             res.sendStatus(415);
             return;
         }
-        const presenceId = req.body?.presenceId;
-        if (isValidPresenceId(presenceId) && presence.leave(presenceId)) {
+        // Leave beacons can only decrement an existing in-memory presence ID, never add data.
+        if (isValidPresenceId(req.body?.presenceId) && presence.leave(req.body.presenceId)) {
             broadcastOnline();
         }
         res.sendStatus(204);
     });
 
     app.post('/logging/conversion', (req: Request, res: Response) => {
-        if (!req.is('application/json')) {
-            res.sendStatus(415);
-            return;
-        }
-        const isTouch = req.body?.touch === true;
-        const check = checkHumanRequest(req.headers, isTouch);
-        if (!check.ok) {
-            res.sendStatus(204);
-            return;
-        }
+        const check = verifyHumanPost(req, res);
+        if (!check) return;
+
         const ffmpegCommand = shortString(req.body?.ffmpegCommand, '', 4000);
         if (!ffmpegCommand) {
             res.sendStatus(400);
             return;
         }
 
-        const realIp = req.headers['x-real-ip'];
-        const { city, country } = locateIp(typeof realIp === 'string' ? realIp : undefined);
-        const deviceModel = shortString(req.body?.deviceModel, 'Unknown Device');
-
+        const { city, country } = locateRequest(req);
         const conversion = store.recordConversion({
             ffmpegCommand,
             country,
             city,
             platform: check.platform,
             browser: check.browser,
-            deviceModel,
+            deviceModel: shortString(req.body?.deviceModel, 'Unknown Device'),
         });
 
         sendSse({ type: 'conversion', conversion, onlineCount: presence.count() });
@@ -228,34 +238,19 @@ export const createApp = ({
     // Password-protected /visits dashboard & API
     // -------------------------------------------------------------------------
 
-    app.get(['/visits', '/visits/'], (_req: Request, res: Response) => {
-        setDashboardHeaders(res);
-        res.sendFile(join(publicDir, 'index.html'));
-    });
-
-    app.get('/visits/styles.css', (_req: Request, res: Response) => {
-        setDashboardHeaders(res);
-        res.sendFile(join(publicDir, 'styles.css'));
-    });
-
-    app.get('/visits/app.js', (_req: Request, res: Response) => {
-        setDashboardHeaders(res);
-        res.sendFile(join(publicDir, 'app.js'));
-    });
+    app.get(['/visits', '/visits/'], sendDashboardAsset('index.html'));
+    app.get('/visits/styles.css', sendDashboardAsset('styles.css'));
+    app.get('/visits/app.js', sendDashboardAsset('app.js'));
 
     app.get('/visits/api/auth', (req: Request, res: Response) => {
         res.setHeader('Cache-Control', 'no-store');
-        const cookies = parseCookies(req.headers.cookie);
-        const token = cookies[SESSION_COOKIE_NAME];
+        const token = sessionTokenOf(req);
         const authenticated = auth.verifySessionToken(token);
         if (authenticated && token) {
-            // Roll the browser's 400-day Max-Age forward on each dashboard visit.
+            // Roll the browser's 400-day Max-Age forward on each visit so active users stay signed in.
             res.setHeader('Set-Cookie', auth.buildCookie(token, isHttpsRequest(req)));
         }
-        res.json({
-            configured: auth.isConfigured(),
-            authenticated,
-        });
+        res.json({ configured: auth.isConfigured(), authenticated });
     });
 
     app.post('/visits/api/login', (req: Request, res: Response) => {
@@ -265,7 +260,9 @@ export const createApp = ({
             return;
         }
         if (!auth.isConfigured()) {
-            res.status(503).json({ error: 'Visits dashboard password is not configured. Run: python3 set_password.py --visits' });
+            res.status(503).json({
+                error: 'Visits dashboard password is not configured. Run: python3 set_password.py --visits',
+            });
             return;
         }
         const password = typeof req.body?.password === 'string' ? req.body.password : '';
@@ -273,42 +270,34 @@ export const createApp = ({
             res.status(401).json({ error: 'Incorrect password.' });
             return;
         }
-        const token = auth.createSessionToken();
-        res.setHeader('Set-Cookie', auth.buildCookie(token, isHttpsRequest(req)));
+        res.setHeader('Set-Cookie', auth.buildCookie(auth.createSessionToken(), isHttpsRequest(req)));
         res.json({ ok: true });
     });
 
     app.post('/visits/api/logout', (req: Request, res: Response) => {
         res.setHeader('Cache-Control', 'no-store');
+        // Setting Max-Age=0 instructs the browser to delete the session cookie immediately.
         res.setHeader('Set-Cookie', auth.buildCookie('', isHttpsRequest(req), 0));
         res.sendStatus(204);
     });
 
     app.get('/visits/api/summary', requireAuth, (req: Request, res: Response) => {
         res.setHeader('Cache-Control', 'no-store');
-        const range = parseTimeRange(req.query.range);
-        const filters = parseFilters(req.query);
         res.json({
             onlineCount: presence.count(),
-            ...store.getSummary(range, filters),
+            ...store.getSummary(parseTimeRange(req.query.range), parseFilters(req.query)),
         });
     });
 
     app.get('/visits/api/visits', requireAuth, (req: Request, res: Response) => {
         res.setHeader('Cache-Control', 'no-store');
-        const range = parseTimeRange(req.query.range);
-        const filters = parseFilters(req.query);
-        const page = Number(req.query.page) || 1;
-        const pageSize = Number(req.query.pageSize) || 25;
+        const { range, filters, page, pageSize } = parseListQuery(req.query);
         res.json(store.listVisits(range, filters, page, pageSize));
     });
 
     app.get('/visits/api/conversions', requireAuth, (req: Request, res: Response) => {
         res.setHeader('Cache-Control', 'no-store');
-        const range = parseTimeRange(req.query.range);
-        const filters = parseFilters(req.query);
-        const page = Number(req.query.page) || 1;
-        const pageSize = Number(req.query.pageSize) || 25;
+        const { range, filters, page, pageSize } = parseListQuery(req.query);
         res.json(store.listConversions(range, filters, page, pageSize));
     });
 
@@ -316,12 +305,14 @@ export const createApp = ({
         res.setHeader('Content-Type', 'text/event-stream');
         res.setHeader('Cache-Control', 'no-store, no-cache');
         res.setHeader('Connection', 'keep-alive');
+        // Tell Nginx not to buffer SSE chunks so live events reach the browser immediately.
         res.setHeader('X-Accel-Buffering', 'no');
         res.flushHeaders();
 
         sseClients.add(res);
         res.write(`data: ${JSON.stringify({ type: 'online', onlineCount: presence.count() })}\n\n`);
 
+        // Periodic SSE comment keeps idle proxy connections alive without triggering client events.
         const keepAlive = setInterval(() => {
             try {
                 res.write(': keepalive\n\n');
@@ -341,6 +332,7 @@ export const createApp = ({
     return { app, broadcastOnline, closeStreams };
 };
 
+// Only start listening when executed directly (importing createApp in tests won't bind a port).
 const isMainModule =
     process.argv[1] !== undefined && import.meta.url === pathToFileURL(process.argv[1]).href;
 
@@ -350,10 +342,9 @@ if (isMainModule) {
     const auth = new VisitsAuth();
     const { app, broadcastOnline, closeStreams } = createApp({ store, presence, auth });
 
+    // Expire tabs that disconnected without sending /logging/leave (e.g. crash or lost internet).
     const pruneTimer = setInterval(() => {
-        if (presence.prune()) {
-            broadcastOnline();
-        }
+        if (presence.prune()) broadcastOnline();
     }, 10_000);
     pruneTimer.unref();
 
@@ -375,6 +366,6 @@ if (isMainModule) {
     process.on('SIGTERM', shutdown);
     process.on('SIGINT', shutdown);
 
-    // Load the IP location database and keep it up to date without delaying requests.
+    // Load the IP location database and keep it up to date without delaying startup.
     void startGeo();
 }
