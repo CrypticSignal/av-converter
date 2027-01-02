@@ -36,7 +36,6 @@ services:
     depends_on:
       - downloader
       - logging
-      - grafana
 
   # Only runs on demand (`docker compose run --rm certbot ...`), never with `docker compose up`.
   certbot:
@@ -52,35 +51,16 @@ services:
     build:
       context: ../../logging
     restart: unless-stopped
+    # VISITS_PASSWORD_HASH and VISITS_SESSION_SECRET, written by `python3 set_password.py --visits`.
+    env_file: ../../visits-password.env
     volumes:
       # The IP location database, which the service downloads and keeps up to date.
       - geoip_data:/app/data
-    depends_on:
-      - loki
-
-  loki:
-    image: grafana/loki:latest
-    container_name: loki
-    restart: unless-stopped
-    command: -config.file=/etc/loki/local-config.yaml
-    volumes:
-      - loki_data:/tmp/loki
-
-  grafana:
-    image: grafana/grafana:latest
-    container_name: grafana
-    restart: unless-stopped
-    environment:
-      - GF_SERVER_ROOT_URL=https://av-converter.com/grafana/
-      - GF_SERVER_SERVE_FROM_SUB_PATH=true
-    volumes:
-      - grafana_data:/var/lib/grafana
-    depends_on:
-      - loki
+      # SQLite database of verified human visits (/app/visits/visits.db).
+      - visits_data:/app/visits
 
 volumes:
   certbot_webroot_path:
   ssl_certificate:
-  loki_data:
   geoip_data:
-  grafana_data:
+  visits_data:

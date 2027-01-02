@@ -54,6 +54,15 @@ export default defineConfig({
         timeout: 0,
         proxyTimeout: 0,
       },
+      '/logging/': {
+        target: process.env.LOGGING_URL || 'http://127.0.0.1:3001',
+      },
+      '/visits': {
+        target: process.env.LOGGING_URL || 'http://127.0.0.1:3001',
+        // Keep the SSE live stream open indefinitely during local development.
+        timeout: 0,
+        proxyTimeout: 0,
+      },
     },
     port: 3000,
     host: true,

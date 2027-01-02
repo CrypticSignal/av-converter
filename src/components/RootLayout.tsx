@@ -1,19 +1,17 @@
-import React, { useEffect, useRef } from 'react';
+import React, { useEffect } from 'react';
 import { Outlet, useLocation } from 'react-router-dom';
 import Navbar from './Navbar';
-import { logVisit } from '../utils/logVisit';
+import { isTrackableRoute, startHumanVisitTracking } from '../utils/logVisit';
 
 const RootLayout: React.FC = () => {
   const { pathname } = useLocation();
-  // StrictMode runs effects twice in development; don't log the same page twice.
-  const lastLoggedPath = useRef<string | null>(null);
+  const trackable = isTrackableRoute(pathname);
 
-  // Log every page shown, whether the visitor loaded it directly or navigated within the app.
+  // Track verified human visits and live presence only on real app routes (never 404 probes).
   useEffect(() => {
-    if (lastLoggedPath.current === pathname) return;
-    lastLoggedPath.current = pathname;
-    logVisit(pathname);
-  }, [pathname]);
+    if (!trackable) return;
+    return startHumanVisitTracking();
+  }, [trackable]);
 
   return (
     <>

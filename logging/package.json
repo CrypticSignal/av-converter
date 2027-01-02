@@ -3,12 +3,17 @@
   "version": "1.0.0",
   "type": "module",
   "license": "MIT",
+  "scripts": {
+    "build": "tsc",
+    "test": "tsc && node --test dist/test_logging.js"
+  },
   "dependencies": {
     "express": "^5.2.1",
     "maxmind": "^5.0.8"
   },
   "devDependencies": {
     "@types/express": "^5.0.6",
+    "@types/node": "^26.6.5",
     "typescript": "^7.0.2"
   }
 }

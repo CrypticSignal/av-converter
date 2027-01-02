@@ -131,13 +131,21 @@ It installs Docker and Node.js, opens ports 80 and 443, builds the site, gets a 
 
 **Updates**: run `yarn deploy` (or `python3 deploy.py`). It pulls the latest code, rebuilds the backend images and the website, restarts what changed and reloads Nginx. Each step is commented in `deploy.py`. There is no automatic rollback, and active downloads are interrupted.
 
-**Downloader password**: `setup.sh` sets the downloader password on first setup (saved as a SHA-256 hash in `downloader-password.env`, never committed), and `deploy.py` stops if no password has been set. To set or change it on the server, run from the project root:
+**Passwords**: `setup.sh` prompts for both the downloader password (`downloader-password.env`) and the `/visits` dashboard password (`visits-password.env`, neither ever committed), and `deploy.py` stops if either is missing. To set or change them on the server, run from the project root:
 
 ```sh
-python3 set_password.py
+python3 set_password.py           # video downloader
+python3 set_password.py --visits  # /visits dashboard
 ```
 
-It saves the hash and restarts the downloader if it's running so the new password applies straight away.
+Each saves only the password hash and restarts the matching service if it's running so the new password applies straight away.
+
+**Querying visit and conversion logs in the terminal**: the `logging` container stores verified human visits (`visits` table: `timestamp`, `country`, `city`, `platform`, `browser`, `device_model`) and completed conversions (`conversions` table: `timestamp`, `ffmpeg_command`, `country`, `city`, `platform`, `browser`, `device_model`) in SQLite at `/app/visits/visits.db`:
+
+```sh
+docker exec -it logging sqlite3 /app/visits/visits.db "SELECT * FROM visits ORDER BY id DESC LIMIT 20;"
+docker exec -it logging sqlite3 /app/visits/visits.db "SELECT * FROM conversions ORDER BY id DESC LIMIT 20;"
+```
 
 **YouTube cookies**: production requires `cookies.txt` in the project root (`setup.sh` creates an empty one; never commit it). After replacing it, run:
 
@@ -211,7 +219,7 @@ GitHub Actions runs the frontend build, linter (which also type-checks the scrip
 | `scripts/test-target-size.ts` | Verifies constrained file-size encoding, CBR filler padding, native encoder defaults, and container muxing overhead against the vendored multi-threaded core (see Tests). |
 | `scripts/measure-memory.ts` | Measures the browser's memory use while converting large files, with the converted file on disk and in memory, in Chromium (see Tests). |
 | `docker/prod/nginx.conf`, `nginx-http.conf` | Nginx for HTTPS, and HTTP only (local mode and first certificate). Both include `locations.conf`, the site's routes, which adds the security headers in `security-headers.conf` and `app-headers.conf`. |
-| `logging/index.ts` | Records real visitors' page visits (path, approximate city and country, time zone, device model, platform and browser; not the IP address) in Loki, viewable in Grafana at `/grafana/`. IP geolocation by [DB-IP](https://db-ip.com). |
+| `logging/index.ts` | Records verified human visits (`timestamp`, `country`, `city`, `platform`, `browser`, `device_model`; never the IP address or raw User-Agent) in SQLite, tracks live active humans on the site, and serves the password-protected live dashboard at `/visits`. IP geolocation by [DB-IP](https://db-ip.com). |
 | `vendor/ffmpeg-core/` | The multi-threaded (`mt/`), single-threaded JSPI (`jspi/`), and single-threaded Asyncify (`st/`) FFmpeg WebAssembly cores, which Vite bundles as content-hashed assets. The converter selects `mt` → `jspi` → `st` (falling back when the page isn't cross-origin isolated or `SharedArrayBuffer` isn't available). Built from ffmpeg.wasm's source (v0.13.0) with AV1 encoders (libaom and SVT-AV1) added. Its README explains why and how to rebuild them. |
 | `vendor/ffmpeg-core/patches/` | The patches that add AV1 encoding to those cores, applied to ffmpeg.wasm when they're rebuilt. See its README. |
 

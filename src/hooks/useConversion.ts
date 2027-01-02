@@ -6,6 +6,8 @@ import type { MultiPassPlan } from '../ffmpeg/createFFmpegArgs';
 import { supportsCooperativeAbort } from '../ffmpeg/ffmpegFs';
 import { discardOutput } from '../ffmpeg/outputStorage';
 import { formatCommand } from '../ffmpeg/parseArgs';
+import { extensionOf } from '../utils/filename';
+import { logConversion } from '../utils/logVisit';
 import type { OperationProgress } from '../utils/progress';
 import { markConversionEnded, markConversionStarted, takeUnfinishedConversion } from '../utils/unfinishedConversion';
 import { useBatchedLogs } from './useBatchedLogs';
@@ -17,6 +19,37 @@ export const formatConversionCommand = (ffmpegArgs: string[], multiPass?: MultiP
     return `ffmpeg ${formatCommand(multiPass.pass1Args)} &&\nffmpeg ${formatCommand(multiPass.pass2Args)}`;
   }
   return `# Pass 1 (CRF — kept if within cap):\nffmpeg ${formatCommand(multiPass.crfArgs)}\n# Fallback if over cap (2-Pass ABR):\nffmpeg ${formatCommand(multiPass.pass1Args)} &&\nffmpeg ${formatCommand(multiPass.pass2Args)}`;
+};
+
+/**
+ * Format a completed FFmpeg command for logging while replacing user filenames with
+ * privacy-safe placeholders that keep the input/output extensions (e.g. input.mp4 -> output.mkv).
+ */
+export const formatLoggedConversionCommand = (
+  ffmpegArgs: string[],
+  multiPass: MultiPassPlan | undefined,
+  inputFilename: string,
+  outputFilename: string,
+): string => {
+  const inputExt = extensionOf(inputFilename);
+  const outputExt = extensionOf(outputFilename);
+  const inputPlaceholder = inputExt ? `input.${inputExt}` : 'input';
+  const outputPlaceholder = outputExt ? `output.${outputExt}` : 'output';
+  const redact = (args: string[]) =>
+    args.map(arg => (arg === inputFilename ? inputPlaceholder : arg === outputFilename ? outputPlaceholder : arg));
+
+  const redactedMultiPass: MultiPassPlan | undefined = !multiPass
+    ? undefined
+    : multiPass.kind === 'two-pass'
+      ? { ...multiPass, pass1Args: redact(multiPass.pass1Args), pass2Args: redact(multiPass.pass2Args) }
+      : {
+          ...multiPass,
+          crfArgs: redact(multiPass.crfArgs),
+          pass1Args: redact(multiPass.pass1Args),
+          pass2Args: redact(multiPass.pass2Args),
+        };
+
+  return formatConversionCommand(redact(ffmpegArgs), redactedMultiPass);
 };
 
 /**
@@ -227,6 +260,7 @@ export const useConversion = ({ ffmpegRef, getFFmpeg, terminateWorker }: UseConv
           onOutput: converted => {
             if (isActive()) {
               setConvertedOutput(converted);
+              void logConversion(formatLoggedConversionCommand(ffmpegArgs, multiPass, file.name, outputFilename));
             } else {
               URL.revokeObjectURL(converted.url);
               if (converted.storageFolder) void discardOutput(converted.storageFolder);

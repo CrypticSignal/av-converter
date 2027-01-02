@@ -20,11 +20,27 @@ services:
           path: ../../downloader/requirements.txt
         - action: rebuild
           path: ../../downloader/Dockerfile
+  logging:
+    build: ../../logging
+    restart: unless-stopped
+    # Optional locally: without it, /visits login reports that no password is set.
+    env_file:
+      - path: ../../visits-password.env
+        required: false
+    volumes:
+      - geoip_data_dev:/app/data
+      - visits_data_dev:/app/visits
+    develop:
+      watch:
+        - action: rebuild
+          path: ../../logging
   frontend:
     environment:
       DOWNLOADER_URL: http://downloader:8000
+      LOGGING_URL: http://logging:3000
     depends_on:
       - downloader
+      - logging
     container_name: app
     build:
       context: ../../
@@ -61,3 +77,7 @@ services:
           target: /app/tsconfig.json
     ports:
       - 3000:3000
+
+volumes:
+  geoip_data_dev:
+  visits_data_dev:

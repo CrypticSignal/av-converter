@@ -1,30 +1,86 @@
-// Report this visit to the logging service, which forwards it to Loki. Only the path and
-// device model are sent (see src/utils/logVisit.ts).
-(async function logVisit() {
-  // Only real visitors are logged: not automated browsers or crawlers (see src/utils/logVisit.ts).
-  if (navigator.webdriver || /bot|crawl|spider|slurp|headless|lighthouse|pagespeed|prerender|preview|scrape|fetch|curl|wget|python|java\/|go-http|axios|node-fetch|phantomjs|selenium|puppeteer|playwright|facebookexternalhit|embedly|bingpreview/i.test(navigator.userAgent)) return;
+// Report verified human visits and live presence to the logging service (see src/utils/logVisit.ts).
+(function startHumanVisitTracking() {
+  const BOT_UA = /bot\b|crawl|spider|slurp|headless|lighthouse|pagespeed|prerender|preview|scrape|fetch|curl\/|wget\/|python|java\/|go-http|axios|node-fetch|phantomjs|selenium|webdriver|puppeteer|playwright|cypress|facebookexternalhit|embedly|bingpreview|whatsapp|slackbot|discordbot|telegrambot|gptbot|claudebot|anthropic-ai|perplexity|bytespider|applebot/i;
+  const isAutomated = () => {
+    if (navigator.webdriver || !navigator.userAgent || BOT_UA.test(navigator.userAgent)) return true;
+    if (navigator.userAgentData?.brands?.some((b) => /headless/i.test(b.brand))) return true;
+    if (Array.isArray(navigator.languages) && navigator.languages.length === 0) return true;
+    if (window._phantom || window.__nightmare || window.callPhantom || window.domAutomation || window.domAutomationController) return true;
+    if (document.visibilityState === "visible" && window.outerWidth === 0 && window.outerHeight === 0) return true;
+    return false;
+  };
+  if (isAutomated()) return;
 
-  let deviceModel = "Unknown Device";
+  const presenceId = crypto.randomUUID
+    ? crypto.randomUUID()
+    : `${Date.now().toString(36)}-${Math.random().toString(36).slice(2, 12)}`;
+  const touch = (navigator.maxTouchPoints || 0) > 1;
+  const events = ["pointerdown", "pointermove", "touchstart", "keydown", "scroll"];
+  let verified = false;
+  let active = false;
+  let timer = null;
 
-  if (navigator.userAgentData) {
-    try {
-      // User-Agent Client Hints API
-      const { model } = await navigator.userAgentData.getHighEntropyValues(["model"]);
-      deviceModel = model || "Unknown Device";
-    } catch (e) {
-      console.error(e);
+  const post = (url, body, keepalive = false) => {
+    fetch(url, {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify(body),
+      keepalive,
+    }).catch(() => {});
+  };
+
+  const startHeartbeat = () => {
+    if (document.visibilityState !== "visible") return;
+    active = true;
+    if (timer) clearInterval(timer);
+    timer = setInterval(() => {
+      if (document.visibilityState === "visible") post("/logging/heartbeat", { presenceId, touch });
+    }, 25000);
+  };
+
+  const sendLeave = () => {
+    if (!active) return;
+    active = false;
+    if (timer) { clearInterval(timer); timer = null; }
+    post("/logging/leave", { presenceId }, true);
+  };
+
+  const onHumanInteraction = async (event) => {
+    if (verified || !event.isTrusted || document.visibilityState !== "visible") return;
+    events.forEach((e) => window.removeEventListener(e, onHumanInteraction, true));
+    if (isAutomated()) return;
+    verified = true;
+
+    document.addEventListener("visibilitychange", () => {
+      if (document.visibilityState === "hidden") sendLeave();
+      else if (document.visibilityState === "visible") {
+        post("/logging/heartbeat", { presenceId, touch });
+        startHeartbeat();
+      }
+    });
+    window.addEventListener("pagehide", sendLeave);
+
+    let alreadyLogged = false;
+    try { alreadyLogged = sessionStorage.getItem("av_visit_logged") === "1"; } catch {}
+    if (alreadyLogged) {
+      post("/logging/heartbeat", { presenceId, touch });
+      startHeartbeat();
+      return;
     }
-  }
+    try { sessionStorage.setItem("av_visit_logged", "1"); } catch {}
+    startHeartbeat();
 
-  fetch("/logging/visit", {
-    method: "POST",
-    headers: { "Content-Type": "application/json" },
-    body: JSON.stringify({
-      path: location.pathname,
-      deviceModel,
-      timeZone: Intl.DateTimeFormat().resolvedOptions().timeZone,
-    }),
-  }).catch((err) => console.error("Logging failed:", err));
+    let deviceModel = "Unknown Device";
+    if (navigator.userAgentData) {
+      try {
+        const { model } = await navigator.userAgentData.getHighEntropyValues(["model"]);
+        if (model) deviceModel = model;
+      } catch {}
+    }
+    post("/logging/visit", { deviceModel, presenceId, touch }, true);
+  };
+
+  events.forEach((e) => window.addEventListener(e, onHumanInteraction, { capture: true, passive: true }));
 })();
 
 const canvas = document.getElementById("canvas");
