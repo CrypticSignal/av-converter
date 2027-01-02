@@ -133,7 +133,8 @@ describe('startHumanVisitTracking', () => {
 
     // Real trusted human interaction logs the visit.
     dispatchWindow('pointerdown', true);
-    await vi.waitFor(() => expect(fetchMock).toHaveBeenCalledTimes(1));
+    await vi.advanceTimersByTimeAsync(0);
+    expect(fetchMock).toHaveBeenCalledTimes(1);
     expect(fetchMock).toHaveBeenCalledWith(
       '/logging/visit',
       expect.objectContaining({
