@@ -1,0 +1,219 @@
+<!DOCTYPE html>
+<html lang="en">
+  <head>
+    <meta charset="UTF-8" />
+    <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+    <meta name="robots" content="noindex, nofollow" />
+    <title>Visits — AV Converter</title>
+    <link rel="stylesheet" href="/visits/styles.css" />
+  </head>
+  <body>
+    <div class="backdrop" aria-hidden="true"></div>
+
+    <!-- Login view -->
+    <main id="login-view" class="login-shell hidden">
+      <section class="card login-card">
+        <div class="brand-row">
+          <span class="brand-dot" aria-hidden="true"></span>
+          <span class="brand-name">av-converter</span>
+          <span class="brand-divider">/</span>
+          <span class="brand-sub">visits</span>
+        </div>
+        <h1>Sign in</h1>
+        <p class="muted" id="login-hint">Enter the visits dashboard password to view human traffic.</p>
+        <form id="login-form" class="login-form">
+          <label for="password-input" class="field-label">Password</label>
+          <input
+            id="password-input"
+            type="password"
+            name="password"
+            autocomplete="current-password"
+            required
+            placeholder="Dashboard password"
+          />
+          <p id="login-error" class="error-text hidden" role="alert"></p>
+          <button type="submit" id="login-submit" class="btn btn-primary">Unlock dashboard</button>
+        </form>
+      </section>
+    </main>
+
+    <!-- Authenticated dashboard view -->
+    <div id="dashboard-view" class="dashboard-shell hidden">
+      <header class="topbar">
+        <div class="topbar-left">
+          <div class="brand-row">
+            <span class="brand-dot" aria-hidden="true"></span>
+            <span class="brand-name">av-converter</span>
+            <span class="brand-divider">/</span>
+            <span class="brand-sub">visits</span>
+          </div>
+          <div class="online-pill" id="header-online-pill" title="Verified humans with an active visible tab">
+            <span class="pulse-dot" id="header-online-dot" aria-hidden="true"></span>
+            <span class="mono" id="header-online-count">0</span>
+            <span>online now</span>
+          </div>
+          <span class="stream-badge" id="stream-status">Connecting…</span>
+        </div>
+
+        <div class="topbar-right">
+          <div class="segmented" id="range-selector" role="group" aria-label="Time range">
+            <button type="button" data-range="24h">24h</button>
+            <button type="button" data-range="7d" class="active">7d</button>
+            <button type="button" data-range="30d">30d</button>
+            <button type="button" data-range="all">All</button>
+          </div>
+          <button type="button" id="refresh-btn" class="btn btn-ghost">Refresh</button>
+          <button type="button" id="logout-btn" class="btn btn-ghost">Log out</button>
+        </div>
+      </header>
+
+      <main class="container">
+        <div id="active-filters" class="filter-bar hidden" aria-live="polite"></div>
+
+        <!-- KPI Summary Row -->
+        <section class="kpi-grid" aria-label="Summary metrics">
+          <article class="card kpi-card kpi-online">
+            <div class="kpi-label">
+              <span class="pulse-dot" id="kpi-online-dot" aria-hidden="true"></span>
+              Humans online
+            </div>
+            <div class="kpi-value mono" id="kpi-online">0</div>
+            <div class="kpi-sub" id="kpi-online-sub">Active visible tabs right now</div>
+          </article>
+
+          <article class="card kpi-card">
+            <div class="kpi-label" id="kpi-visits-label">Visits (7d)</div>
+            <div class="kpi-value mono" id="kpi-visits">0</div>
+            <div class="kpi-sub" id="kpi-today">0 today (UTC)</div>
+          </article>
+
+          <article class="card kpi-card">
+            <div class="kpi-label" id="kpi-conversions-label">Conversions (7d)</div>
+            <div class="kpi-value mono" id="kpi-conversions">0</div>
+            <div class="kpi-sub" id="kpi-conversions-today">0 today (UTC)</div>
+          </article>
+
+          <article class="card kpi-card">
+            <div class="kpi-label">Top country</div>
+            <div class="kpi-value kpi-value-text" id="kpi-top-country">—</div>
+            <div class="kpi-sub" id="kpi-top-country-sub">No visits in range</div>
+          </article>
+
+          <article class="card kpi-card">
+            <div class="kpi-label">Last visit</div>
+            <div class="kpi-value kpi-value-text" id="kpi-last-visit">—</div>
+            <div class="kpi-sub" id="kpi-last-visit-sub">Waiting for first visit</div>
+          </article>
+        </section>
+
+        <!-- Time Series Chart -->
+        <section class="card chart-card">
+          <div class="card-header">
+            <div>
+              <h2>Visits over time</h2>
+              <p class="muted small" id="chart-subtitle">Daily human visits (UTC)</p>
+            </div>
+            <div class="chart-tooltip mono" id="chart-tooltip">Hover a bar for details</div>
+          </div>
+          <div class="chart-wrap" id="chart-container"></div>
+        </section>
+
+        <!-- Breakdowns Grid -->
+        <section class="breakdown-grid" aria-label="Visitor breakdowns">
+          <article class="card breakdown-card">
+            <div class="card-header">
+              <h2>Locations</h2>
+              <div class="segmented segmented-sm" id="location-tab" role="group" aria-label="Location view">
+                <button type="button" data-mode="countries" class="active">Countries</button>
+                <button type="button" data-mode="cities">Cities</button>
+              </div>
+            </div>
+            <div class="breakdown-list" id="location-list"></div>
+          </article>
+
+          <article class="card breakdown-card">
+            <div class="card-header">
+              <h2>Platforms</h2>
+              <span class="muted small">Click to filter</span>
+            </div>
+            <div class="breakdown-list" id="platform-list"></div>
+          </article>
+
+          <article class="card breakdown-card">
+            <div class="card-header">
+              <h2>Clients</h2>
+              <div class="segmented segmented-sm" id="client-tab" role="group" aria-label="Client view">
+                <button type="button" data-mode="browsers" class="active">Browsers</button>
+                <button type="button" data-mode="deviceModels">Devices</button>
+              </div>
+            </div>
+            <div class="breakdown-list" id="client-list"></div>
+          </article>
+        </section>
+
+        <!-- Recent Visits Table -->
+        <section class="card table-card">
+          <div class="card-header">
+            <div>
+              <h2>Recent visits</h2>
+              <p class="muted small" id="table-meta">0 visits</p>
+            </div>
+            <div class="pagination">
+              <button type="button" id="prev-page" class="btn btn-ghost btn-sm" disabled>Previous</button>
+              <span class="mono small muted" id="page-indicator">Page 1</span>
+              <button type="button" id="next-page" class="btn btn-ghost btn-sm" disabled>Next</button>
+            </div>
+          </div>
+
+          <div class="table-wrap">
+            <table>
+              <thead>
+                <tr>
+                  <th>Time</th>
+                  <th>Location</th>
+                  <th>Platform</th>
+                  <th>Browser</th>
+                  <th>Device model</th>
+                </tr>
+              </thead>
+              <tbody id="visits-tbody"></tbody>
+            </table>
+          </div>
+        </section>
+
+        <!-- Completed File Conversions Table -->
+        <section class="card table-card">
+          <div class="card-header">
+            <div>
+              <h2>Completed file conversions</h2>
+              <p class="muted small" id="conversions-meta">0 conversions</p>
+            </div>
+            <div class="pagination">
+              <button type="button" id="conv-prev-page" class="btn btn-ghost btn-sm" disabled>Previous</button>
+              <span class="mono small muted" id="conv-page-indicator">Page 1</span>
+              <button type="button" id="conv-next-page" class="btn btn-ghost btn-sm" disabled>Next</button>
+            </div>
+          </div>
+
+          <div class="table-wrap">
+            <table>
+              <thead>
+                <tr>
+                  <th>Time</th>
+                  <th>FFmpeg command</th>
+                  <th>Location</th>
+                  <th>Platform</th>
+                  <th>Browser</th>
+                  <th>Device model</th>
+                </tr>
+              </thead>
+              <tbody id="conversions-tbody"></tbody>
+            </table>
+          </div>
+        </section>
+      </main>
+    </div>
+
+    <script src="/visits/app.js"></script>
+  </body>
+</html>

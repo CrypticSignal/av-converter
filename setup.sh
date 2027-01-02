@@ -88,6 +88,13 @@ if [[ ! -f downloader-password.env ]]; then
   chown "$APP_USER:" downloader-password.env
 fi
 
+# The /visits dashboard needs a password. Change it later with: python3 set_password.py --visits
+if [[ ! -f visits-password.env ]]; then
+  log "Choose a password for the /visits dashboard..."
+  python3 set_password.py --visits
+  chown "$APP_USER:" visits-password.env
+fi
+
 # ---------------------------------------------------------------------------------------
 cd docker/prod
 

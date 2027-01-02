@@ -1,123 +1,380 @@
-import express, { Request, Response } from 'express';
+import { existsSync } from 'node:fs';
+import { join } from 'node:path';
+import { pathToFileURL } from 'node:url';
+import express, { type NextFunction, type Request, type Response } from 'express';
+import { parseCookies, SESSION_COOKIE_NAME, VisitsAuth } from './auth.js';
+import { checkHumanRequest, shortString } from './botDetection.js';
+import { parseTimeRange, type VisitFilters, VisitStore } from './db.js';
 import { locate, startGeo } from './geo.js';
+import { isValidPresenceId, PresenceTracker } from './presence.js';
 
-const app = express();
-const PORT = process.env.PORT || 3000;
-const LOKI_URL = process.env.LOKI_URL || 'http://loki:3100/loki/api/v1/push';
-/**
- * The visitor's operating system, from their user agent. Every browser includes it, unlike the
- * User-Agent Client Hints API, which only Chromium browsers have. Order matters: iPhone and
- * Android user agents also mention macOS and Linux.
- */
-const PLATFORMS: [RegExp, string][] = [
-    [/iPhone|iPad|iPod/, 'iOS'],
-    [/Android/, 'Android'],
-    [/CrOS/, 'ChromeOS'],
-    [/Windows/, 'Windows'],
-    [/Mac OS X|Macintosh/, 'macOS'],
-    [/Linux|X11/, 'Linux'],
-];
-const platformOf = (userAgent: string): string =>
-    PLATFORMS.find(([pattern]) => pattern.test(userAgent))?.[1] ?? 'Unknown Platform';
+const PORT = Number(process.env.PORT) || 3000;
+const DASHBOARD_CSP = [
+    "default-src 'self'",
+    "script-src 'self'",
+    "style-src 'self'",
+    "connect-src 'self'",
+    "img-src 'self' data:",
+    "font-src 'self'",
+    "object-src 'none'",
+    "base-uri 'self'",
+    "form-action 'self'",
+    "frame-ancestors 'none'",
+].join('; ');
 
-/**
- * The visitor's browser, from their user agent. Order matters: Edge, Opera and Samsung Internet
- * also say Chrome, and Chrome also says Safari. On iOS, Chrome and Firefox name themselves
- * CriOS and FxiOS.
- */
-const BROWSERS: [RegExp, string][] = [
-    [/Edg(e|A|iOS)?\//, 'Edge'],
-    [/OPR\/|Opera/, 'Opera'],
-    [/SamsungBrowser/, 'Samsung Internet'],
-    [/Firefox|FxiOS/, 'Firefox'],
-    [/Chrome|CriOS/, 'Chrome'],
-    [/Safari/, 'Safari'],
-];
-/**
- * The time zone the visitor's device is set to, e.g. "Europe/London", as the page reported it.
- * Kept only if it looks like an IANA time zone name.
- */
-const timeZoneOf = (value: unknown): string =>
-    typeof value === 'string' && /^[A-Za-z][A-Za-z0-9_+\-]*(\/[A-Za-z0-9_+\-]+){0,2}$/.test(value) && value.length <= 64
-        ? value : 'Unknown';
+export interface AppDependencies {
+    store: VisitStore;
+    presence: PresenceTracker;
+    auth: VisitsAuth;
+    locateIp?: (ip: string | undefined) => { city: string; country: string };
+    publicDir?: string;
+}
 
-const browserOf = (userAgent: string): string =>
-    BROWSERS.find(([pattern]) => pattern.test(userAgent))?.[1] ?? 'Unknown Browser';
+const resolvePublicDir = (): string => {
+    const sameDir = join(import.meta.dirname, 'public');
+    if (existsSync(sameDir)) return sameDir;
+    return join(import.meta.dirname, '..', 'public');
+};
 
-// The page calls this service from the same origin, so no CORS headers are sent:
-// other sites can't read responses or send JSON here from a browser.
-app.use(express.json({ limit: '2kb' }));
+const queryString = (value: unknown, maxLength = 100): string | undefined => {
+    if (typeof value !== 'string') return undefined;
+    const trimmed = value.trim();
+    return trimmed ? trimmed.slice(0, maxLength) : undefined;
+};
 
-/** Keep a browser-supplied value only if it is a short string; anything else is discarded. */
-const shortString = (value: unknown, fallback: string, maxLength = 100): string =>
-    typeof value === 'string' && value.trim() ? value.trim().slice(0, maxLength) : fallback;
+const parseFilters = (query: Request['query']): VisitFilters => ({
+    country: queryString(query.country),
+    city: queryString(query.city),
+    platform: queryString(query.platform),
+    browser: queryString(query.browser),
+    deviceModel: queryString(query.deviceModel),
+});
 
-/**
- * User agents of crawlers, link previewers, monitoring tools, HTTP libraries and automated or
- * headless browsers. Real browsers' user agents contain none of these words.
- */
-const BOT_USER_AGENT = /bot|crawl|spider|slurp|headless|lighthouse|pagespeed|prerender|preview|scrape|fetch|curl|wget|python|java\/|go-http|axios|node-fetch|phantomjs|selenium|puppeteer|playwright|facebookexternalhit|embedly|bingpreview/i;
+const isHttpsRequest = (req: Request): boolean => {
+    const proto = req.headers['x-forwarded-proto'];
+    if (typeof proto === 'string') return proto.split(',')[0].trim().toLowerCase() === 'https';
+    return req.secure;
+};
 
-/** Whether a request comes from a bot rather than a person. A missing user agent counts as a bot. */
-const isBot = (userAgent: string | undefined): boolean => !userAgent || BOT_USER_AGENT.test(userAgent);
+export interface LoggingApp {
+    app: express.Express;
+    broadcastOnline: () => void;
+    closeStreams: () => void;
+}
 
-app.post('/logging/visit', (req: Request, res: Response) => {
-    // Cross-origin pages can only send JSON after a CORS preflight, which this service
-    // never approves; their simple (non-JSON) requests are refused here.
-    if (!req.is('application/json')) {
-        res.sendStatus(415);
-        return;
-    }
-    // Only real visitors are recorded. The page skips automated browsers itself; this also
-    // drops crawlers that run JavaScript (e.g. Googlebot) and anything that calls this directly.
-    // The user agent is only checked, never recorded.
-    if (isBot(req.headers['user-agent'])) {
-        res.sendStatus(204);
-        return;
-    }
-    // The path comes from the browser, so only accept a short, absolute path.
-    const rawPath = req.body?.path;
-    const path = typeof rawPath === 'string' && rawPath.startsWith('/')
-        ? rawPath.slice(0, 200)
-        : 'Unknown';
+export const createApp = ({
+    store,
+    presence,
+    auth,
+    locateIp = locate,
+    publicDir = resolvePublicDir(),
+}: AppDependencies): LoggingApp => {
+    const app = express();
+    app.disable('x-powered-by');
+    app.use(express.json({ limit: '8kb' }));
 
-    // Nginx sets X-Real-IP to the address it saw, replacing any value the visitor sent.
-    const realIp = req.headers['x-real-ip'];
-    const { city, country } = locate(typeof realIp === 'string' ? realIp : undefined);
-    // The IP address and user agent are used above but not recorded.
-    const logEntry = {
-        "Path": path,
-        "City": city,
-        "Country": country,
-        "Time Zone": timeZoneOf(req.body?.timeZone),
-        "Device Model": shortString(req.body?.deviceModel, 'Unknown Device'),
-        "Device Platform": platformOf(req.headers['user-agent'] ?? ''),
-        "Browser": browserOf(req.headers['user-agent'] ?? ''),
-    };
+    const sseClients = new Set<Response>();
 
-    const lokiPayload = {
-        streams: [
-            {
-                stream: { job: 'visits' },
-                values: [
-                    [ (Date.now() * 1000000).toString(), JSON.stringify(logEntry) ]
-                ]
+    const sendSse = (event: Record<string, unknown>) => {
+        if (sseClients.size === 0) return;
+        const payload = `data: ${JSON.stringify(event)}\n\n`;
+        for (const client of sseClients) {
+            try {
+                client.write(payload);
+            } catch {
+                sseClients.delete(client);
             }
-        ]
+        }
     };
 
-    fetch(LOKI_URL, {
-        method: 'POST',
-        headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify(lokiPayload)
-    }).catch(err => console.error('Failed to push to Loki:', err));
-    
-    res.sendStatus(200);
-});
+    const broadcastOnline = () => {
+        sendSse({ type: 'online', onlineCount: presence.count() });
+    };
 
-app.listen(PORT, () => {
-    console.log(`Logging API running on port ${PORT}`);
-});
-// Load the IP location database and keep it up to date, without delaying requests: until it's
-// ready, cities are logged as Unknown.
-void startGeo();
+    const closeStreams = () => {
+        for (const client of sseClients) {
+            try {
+                client.end();
+            } catch {
+                // Ignore already-closed responses.
+            }
+        }
+        sseClients.clear();
+    };
+
+    const isAuthenticated = (req: Request): boolean => {
+        const cookies = parseCookies(req.headers.cookie);
+        return auth.verifySessionToken(cookies[SESSION_COOKIE_NAME]);
+    };
+
+    const requireAuth = (req: Request, res: Response, next: NextFunction) => {
+        if (!isAuthenticated(req)) {
+            res.status(401).json({ error: 'Unauthorized' });
+            return;
+        }
+        next();
+    };
+
+    const setDashboardHeaders = (res: Response) => {
+        res.setHeader('Content-Security-Policy', DASHBOARD_CSP);
+        res.setHeader('Cache-Control', 'no-store');
+        res.setHeader('X-Content-Type-Options', 'nosniff');
+        res.setHeader('Referrer-Policy', 'no-referrer');
+    };
+
+    // -------------------------------------------------------------------------
+    // Public visit ingestion & live presence endpoints (called by the website)
+    // -------------------------------------------------------------------------
+
+    app.post('/logging/visit', (req: Request, res: Response) => {
+        if (!req.is('application/json')) {
+            res.sendStatus(415);
+            return;
+        }
+        const isTouch = req.body?.touch === true;
+        const check = checkHumanRequest(req.headers, isTouch);
+        if (!check.ok) {
+            res.sendStatus(204);
+            return;
+        }
+
+        // Nginx sets X-Real-IP to the visitor's address; it is looked up locally and never stored.
+        const realIp = req.headers['x-real-ip'];
+        const { city, country } = locateIp(typeof realIp === 'string' ? realIp : undefined);
+        const deviceModel = shortString(req.body?.deviceModel, 'Unknown Device');
+
+        const visit = store.recordVisit({
+            country,
+            city,
+            platform: check.platform,
+            browser: check.browser,
+            deviceModel,
+        });
+
+        const presenceId = req.body?.presenceId;
+        if (isValidPresenceId(presenceId)) {
+            presence.touch(presenceId);
+        }
+
+        sendSse({ type: 'visit', visit, onlineCount: presence.count() });
+        res.sendStatus(204);
+    });
+
+    app.post('/logging/heartbeat', (req: Request, res: Response) => {
+        if (!req.is('application/json')) {
+            res.sendStatus(415);
+            return;
+        }
+        const isTouch = req.body?.touch === true;
+        const check = checkHumanRequest(req.headers, isTouch);
+        if (!check.ok) {
+            res.sendStatus(204);
+            return;
+        }
+        const presenceId = req.body?.presenceId;
+        if (isValidPresenceId(presenceId) && presence.touch(presenceId)) {
+            broadcastOnline();
+        }
+        res.sendStatus(204);
+    });
+
+    app.post('/logging/leave', (req: Request, res: Response) => {
+        if (!req.is('application/json')) {
+            res.sendStatus(415);
+            return;
+        }
+        const presenceId = req.body?.presenceId;
+        if (isValidPresenceId(presenceId) && presence.leave(presenceId)) {
+            broadcastOnline();
+        }
+        res.sendStatus(204);
+    });
+
+    app.post('/logging/conversion', (req: Request, res: Response) => {
+        if (!req.is('application/json')) {
+            res.sendStatus(415);
+            return;
+        }
+        const isTouch = req.body?.touch === true;
+        const check = checkHumanRequest(req.headers, isTouch);
+        if (!check.ok) {
+            res.sendStatus(204);
+            return;
+        }
+        const ffmpegCommand = shortString(req.body?.ffmpegCommand, '', 4000);
+        if (!ffmpegCommand) {
+            res.sendStatus(400);
+            return;
+        }
+
+        const realIp = req.headers['x-real-ip'];
+        const { city, country } = locateIp(typeof realIp === 'string' ? realIp : undefined);
+        const deviceModel = shortString(req.body?.deviceModel, 'Unknown Device');
+
+        const conversion = store.recordConversion({
+            ffmpegCommand,
+            country,
+            city,
+            platform: check.platform,
+            browser: check.browser,
+            deviceModel,
+        });
+
+        sendSse({ type: 'conversion', conversion, onlineCount: presence.count() });
+        res.sendStatus(204);
+    });
+
+    // -------------------------------------------------------------------------
+    // Password-protected /visits dashboard & API
+    // -------------------------------------------------------------------------
+
+    app.get(['/visits', '/visits/'], (_req: Request, res: Response) => {
+        setDashboardHeaders(res);
+        res.sendFile(join(publicDir, 'index.html'));
+    });
+
+    app.get('/visits/styles.css', (_req: Request, res: Response) => {
+        setDashboardHeaders(res);
+        res.sendFile(join(publicDir, 'styles.css'));
+    });
+
+    app.get('/visits/app.js', (_req: Request, res: Response) => {
+        setDashboardHeaders(res);
+        res.sendFile(join(publicDir, 'app.js'));
+    });
+
+    app.get('/visits/api/auth', (req: Request, res: Response) => {
+        res.setHeader('Cache-Control', 'no-store');
+        const cookies = parseCookies(req.headers.cookie);
+        const token = cookies[SESSION_COOKIE_NAME];
+        const authenticated = auth.verifySessionToken(token);
+        if (authenticated && token) {
+            // Roll the browser's 400-day Max-Age forward on each dashboard visit.
+            res.setHeader('Set-Cookie', auth.buildCookie(token, isHttpsRequest(req)));
+        }
+        res.json({
+            configured: auth.isConfigured(),
+            authenticated,
+        });
+    });
+
+    app.post('/visits/api/login', (req: Request, res: Response) => {
+        res.setHeader('Cache-Control', 'no-store');
+        if (!req.is('application/json')) {
+            res.sendStatus(415);
+            return;
+        }
+        if (!auth.isConfigured()) {
+            res.status(503).json({ error: 'Visits dashboard password is not configured. Run: python3 set_password.py --visits' });
+            return;
+        }
+        const password = typeof req.body?.password === 'string' ? req.body.password : '';
+        if (!auth.verifyPassword(password)) {
+            res.status(401).json({ error: 'Incorrect password.' });
+            return;
+        }
+        const token = auth.createSessionToken();
+        res.setHeader('Set-Cookie', auth.buildCookie(token, isHttpsRequest(req)));
+        res.json({ ok: true });
+    });
+
+    app.post('/visits/api/logout', (req: Request, res: Response) => {
+        res.setHeader('Cache-Control', 'no-store');
+        res.setHeader('Set-Cookie', auth.buildCookie('', isHttpsRequest(req), 0));
+        res.sendStatus(204);
+    });
+
+    app.get('/visits/api/summary', requireAuth, (req: Request, res: Response) => {
+        res.setHeader('Cache-Control', 'no-store');
+        const range = parseTimeRange(req.query.range);
+        const filters = parseFilters(req.query);
+        res.json({
+            onlineCount: presence.count(),
+            ...store.getSummary(range, filters),
+        });
+    });
+
+    app.get('/visits/api/visits', requireAuth, (req: Request, res: Response) => {
+        res.setHeader('Cache-Control', 'no-store');
+        const range = parseTimeRange(req.query.range);
+        const filters = parseFilters(req.query);
+        const page = Number(req.query.page) || 1;
+        const pageSize = Number(req.query.pageSize) || 25;
+        res.json(store.listVisits(range, filters, page, pageSize));
+    });
+
+    app.get('/visits/api/conversions', requireAuth, (req: Request, res: Response) => {
+        res.setHeader('Cache-Control', 'no-store');
+        const range = parseTimeRange(req.query.range);
+        const filters = parseFilters(req.query);
+        const page = Number(req.query.page) || 1;
+        const pageSize = Number(req.query.pageSize) || 25;
+        res.json(store.listConversions(range, filters, page, pageSize));
+    });
+
+    app.get('/visits/api/stream', requireAuth, (req: Request, res: Response) => {
+        res.setHeader('Content-Type', 'text/event-stream');
+        res.setHeader('Cache-Control', 'no-store, no-cache');
+        res.setHeader('Connection', 'keep-alive');
+        res.setHeader('X-Accel-Buffering', 'no');
+        res.flushHeaders();
+
+        sseClients.add(res);
+        res.write(`data: ${JSON.stringify({ type: 'online', onlineCount: presence.count() })}\n\n`);
+
+        const keepAlive = setInterval(() => {
+            try {
+                res.write(': keepalive\n\n');
+            } catch {
+                clearInterval(keepAlive);
+                sseClients.delete(res);
+            }
+        }, 25_000);
+        keepAlive.unref();
+
+        req.on('close', () => {
+            clearInterval(keepAlive);
+            sseClients.delete(res);
+        });
+    });
+
+    return { app, broadcastOnline, closeStreams };
+};
+
+const isMainModule =
+    process.argv[1] !== undefined && import.meta.url === pathToFileURL(process.argv[1]).href;
+
+if (isMainModule) {
+    const store = new VisitStore();
+    const presence = new PresenceTracker();
+    const auth = new VisitsAuth();
+    const { app, broadcastOnline, closeStreams } = createApp({ store, presence, auth });
+
+    const pruneTimer = setInterval(() => {
+        if (presence.prune()) {
+            broadcastOnline();
+        }
+    }, 10_000);
+    pruneTimer.unref();
+
+    const server = app.listen(PORT, () => {
+        console.log(`Logging & visits dashboard running on port ${PORT}`);
+        if (!auth.isConfigured()) {
+            console.warn('VISITS_PASSWORD_HASH is not set; /visits login is disabled until configured.');
+        }
+    });
+
+    const shutdown = () => {
+        clearInterval(pruneTimer);
+        closeStreams();
+        server.close(() => {
+            store.close();
+            process.exit(0);
+        });
+    };
+    process.on('SIGTERM', shutdown);
+    process.on('SIGINT', shutdown);
+
+    // Load the IP location database and keep it up to date without delaying requests.
+    void startGeo();
+}

@@ -9,3 +9,6 @@ docker logs -f --timestamps <container name>
 
 View files in container:
 docker exec -it <container name> sh
+
+Query visit logs with SQLite:
+docker exec -it logging sqlite3 /app/visits/visits.db

@@ -4,4 +4,6 @@ __pycache__/
 .venv/
 cookies.txt
 downloader-password.env
+visits-password.env
+logging/dist/
 *-cookies.txt

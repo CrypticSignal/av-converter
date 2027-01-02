@@ -34,6 +34,8 @@ def main():
     os.chdir(os.path.dirname(os.path.abspath(__file__)))
     if not os.path.isfile('downloader-password.env'):
         sys.exit('Set the video downloader password first: python3 set_password.py')
+    if not os.path.isfile('visits-password.env'):
+        sys.exit('Set the /visits dashboard password first: python3 set_password.py --visits')
     for command in STEPS:
         print('\n$', ' '.join(command), flush=True)
         if subprocess.run(command).returncode != 0:
