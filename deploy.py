@@ -22,10 +22,11 @@ STEPS = [
     ['yarn', 'build'],
     # Restart any container whose image or config changed, and wait until they're all running.
     COMPOSE + ['up', '--detach', '--remove-orphans', '--wait', '--wait-timeout', '120'],
-    # Check the Nginx config, then reload it. Reloading also makes Nginx look up the
-    # restarted backend containers' new addresses. (-T: no terminal needed.)
+    # Recreate Nginx so single-file bind mounts (nginx.conf, locations.conf, etc.) pick up
+    # new file inodes written by `git pull` and resolve restarted backend container addresses.
+    COMPOSE + ['up', '--detach', '--force-recreate', '--no-deps', '--wait', 'nginx'],
+    # Verify the active Nginx configuration is valid. (-T: no terminal needed.)
     COMPOSE + ['exec', '-T', 'nginx', 'nginx', '-t'],
-    COMPOSE + ['exec', '-T', 'nginx', 'nginx', '-s', 'reload'],
 ]
 
 
