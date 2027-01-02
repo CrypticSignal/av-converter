@@ -119,16 +119,21 @@ export async function logConversion(ffmpegCommand: string): Promise<void> {
 }
 
 /**
- * Waits until the page is visible and receives a real trusted human interaction, then records one
- * visit per tab session and maintains a lightweight visibility-aware presence heartbeat so the
- * /visits dashboard can show how many humans are currently on the site.
+ * Waits until the page is visible and receives a real trusted human interaction, then:
+ * 1. Records one visit per tab session (using tab-scoped sessionStorage, zero cookies) so
+ *    page reloads and in-app route switches don't double-count the same person.
+ * 2. Maintains a lightweight visibility-aware presence heartbeat every 25s while the tab is
+ *    visible, sending `/logging/leave` immediately when the tab is hidden or closed so the
+ *    /visits dashboard's "Humans online" count stays accurate.
  *
  * Returns a cleanup function suitable for a React useEffect.
  */
 export function startHumanVisitTracking(): () => void {
   if (isLikelyAutomatedBrowser()) return () => {};
 
+  // Ephemeral per-page-load ID kept only in memory (never saved to cookies or SQLite).
   const presenceId = createPresenceId();
+  // Sent to the server so iPadOS desktop-mode Safari (Macintosh UA + multi-touch) logs as iPadOS.
   const touch = (navigator.maxTouchPoints ?? 0) > 1;
   let verified = false;
   let disposed = false;
@@ -146,6 +151,7 @@ export function startHumanVisitTracking(): () => void {
     if (!presenceActive) return;
     presenceActive = false;
     stopHeartbeat();
+    // keepalive lets the browser finish the request even while closing the tab.
     postJson('/logging/leave', { presenceId }, true);
   };
 
@@ -163,8 +169,10 @@ export function startHumanVisitTracking(): () => void {
   const onVisibilityChange = () => {
     if (!verified || disposed) return;
     if (document.visibilityState === 'hidden') {
+      // Switching tabs or minimizing/exiting the browser app removes the tab from "online".
       sendLeave();
     } else if (document.visibilityState === 'visible') {
+      // Returning to the tab re-adds it to "online" without logging a duplicate visit.
       postJson('/logging/heartbeat', { presenceId, touch });
       startHeartbeat();
     }
@@ -183,7 +191,7 @@ export function startHumanVisitTracking(): () => void {
 
   const onHumanInteraction = (event: Event) => {
     if (verified || disposed) return;
-    // Ignore synthetic script-dispatched events and prerendered/hidden tabs.
+    // Ignore script-dispatched synthetic events (isTrusted === false) and prerendered/hidden tabs.
     if (!event.isTrusted || document.visibilityState !== 'visible') return;
     if (isLikelyAutomatedBrowser()) {
       removeInteractionListeners();
@@ -196,6 +204,7 @@ export function startHumanVisitTracking(): () => void {
     window.addEventListener('pagehide', onPageHide);
 
     if (hasLoggedSession()) {
+      // Tab already logged its visit before a reload; only resume live online presence.
       postJson('/logging/heartbeat', { presenceId, touch });
       startHeartbeat();
       return;

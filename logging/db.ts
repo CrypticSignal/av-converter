@@ -1,9 +1,11 @@
 /**
  * Minimal SQLite store for verified human visits and completed conversions, using Node's
- * built-in node:sqlite module.
+ * built-in `node:sqlite` module (no external database server or native C++ addon needed).
  *
- * Neither table stores IP addresses or raw User-Agent strings. Timestamps use SQLite's native
- * UTC "YYYY-MM-DD HH:MM:SS" format so ad-hoc SQL queries work cleanly with datetime('now', ...).
+ * Privacy: neither table stores IP addresses or raw User-Agent strings.
+ * Timestamps: stored in SQLite's native UTC format ("YYYY-MM-DD HH:MM:SS") so ad-hoc terminal
+ * queries like `WHERE timestamp >= datetime('now', '-7 days')` work out of the box, and converted
+ * to ISO-8601 ("...Z") when returned as JSON so browsers always parse them as UTC.
  */
 import { mkdirSync } from 'node:fs';
 import { dirname } from 'node:path';
@@ -17,7 +19,7 @@ export interface VisitInput {
     platform: string;
     browser: string;
     deviceModel: string;
-    /** Optional UTC timestamp for tests; defaults to current UTC time. */
+    /** Optional UTC timestamp override for tests; defaults to current UTC time. */
     timestamp?: Date;
 }
 
@@ -106,6 +108,17 @@ interface RawConversionRow extends RawVisitRow {
 }
 
 const DEFAULT_DB_PATH = process.env.VISITS_DB || '/app/visits/visits.db';
+const HOUR_MS = 60 * 60 * 1000;
+const DAY_MS = 24 * HOUR_MS;
+
+/** Maps allowed filter keys to their exact SQLite column names (prevents arbitrary column injection). */
+const FILTER_COLUMNS: ReadonlyArray<[keyof VisitFilters, string]> = [
+    ['country', 'country'],
+    ['city', 'city'],
+    ['platform', 'platform'],
+    ['browser', 'browser'],
+    ['deviceModel', 'device_model'],
+];
 
 /** Format a Date as SQLite's standard UTC string: "YYYY-MM-DD HH:MM:SS". */
 export const toSqliteUtc = (date: Date): string =>
@@ -135,14 +148,11 @@ export const parseTimeRange = (value: unknown): TimeRange =>
 
 const rangeStartUtc = (range: TimeRange, now: Date): string | null => {
     if (range === 'all') return null;
-    const ms = range === '24h'
-        ? 24 * 60 * 60 * 1000
-        : range === '7d'
-            ? 7 * 24 * 60 * 60 * 1000
-            : 30 * 24 * 60 * 60 * 1000;
-    return toSqliteUtc(new Date(now.getTime() - ms));
+    const spanMs = range === '24h' ? DAY_MS : range === '7d' ? 7 * DAY_MS : 30 * DAY_MS;
+    return toSqliteUtc(new Date(now.getTime() - spanMs));
 };
 
+/** Build a parameterized WHERE clause from an optional start timestamp and active UI filters. */
 const buildWhereClause = (
     sinceUtc: string | null,
     filters: VisitFilters,
@@ -153,66 +163,48 @@ const buildWhereClause = (
         clauses.push('timestamp >= ?');
         params.push(sinceUtc);
     }
-    if (filters.country) {
-        clauses.push('country = ?');
-        params.push(filters.country);
+    for (const [key, column] of FILTER_COLUMNS) {
+        const value = filters[key];
+        if (value) {
+            clauses.push(`${column} = ?`);
+            params.push(value);
+        }
     }
-    if (filters.city) {
-        clauses.push('city = ?');
-        params.push(filters.city);
-    }
-    if (filters.platform) {
-        clauses.push('platform = ?');
-        params.push(filters.platform);
-    }
-    if (filters.browser) {
-        clauses.push('browser = ?');
-        params.push(filters.browser);
-    }
-    if (filters.deviceModel) {
-        clauses.push('device_model = ?');
-        params.push(filters.deviceModel);
-    }
-    return {
-        sql: clauses.length > 0 ? `WHERE ${clauses.join(' AND ')}` : '',
-        params,
-    };
+    return { sql: clauses.length > 0 ? `WHERE ${clauses.join(' AND ')}` : '', params };
 };
 
+/**
+ * Fill empty hours/days with 0 so the dashboard bar chart always renders a continuous timeline
+ * (24 hourly bars for "24h", 7 or 30 daily bars for "7d"/"30d", observed days for "all").
+ */
 const buildZeroFilledSeries = (
     range: TimeRange,
     counts: Map<string, number>,
     now: Date,
 ): { bucketUnit: 'hour' | 'day'; series: TimeSeriesPoint[] } => {
     if (range === '24h') {
-        const series: TimeSeriesPoint[] = [];
         const currentHour = new Date(now);
         currentHour.setUTCMinutes(0, 0, 0);
+        const series: TimeSeriesPoint[] = [];
         for (let i = 23; i >= 0; i--) {
-            const d = new Date(currentHour.getTime() - i * 60 * 60 * 1000);
-            const key = toSqliteUtc(d).slice(0, 13); // "YYYY-MM-DD HH"
-            series.push({
-                bucket: `${key.replace(' ', 'T')}:00:00Z`,
-                count: counts.get(key) ?? 0,
-            });
+            const key = toSqliteUtc(new Date(currentHour.getTime() - i * HOUR_MS)).slice(0, 13);
+            series.push({ bucket: `${key.replace(' ', 'T')}:00:00Z`, count: counts.get(key) ?? 0 });
         }
         return { bucketUnit: 'hour', series };
     }
 
     if (range === '7d' || range === '30d') {
         const days = range === '7d' ? 7 : 30;
+        const today = Date.UTC(now.getUTCFullYear(), now.getUTCMonth(), now.getUTCDate());
         const series: TimeSeriesPoint[] = [];
-        const today = new Date(Date.UTC(now.getUTCFullYear(), now.getUTCMonth(), now.getUTCDate()));
         for (let i = days - 1; i >= 0; i--) {
-            const d = new Date(today.getTime() - i * 24 * 60 * 60 * 1000);
-            const key = d.toISOString().slice(0, 10);
+            const key = new Date(today - i * DAY_MS).toISOString().slice(0, 10);
             series.push({ bucket: key, count: counts.get(key) ?? 0 });
         }
         return { bucketUnit: 'day', series };
     }
 
-    // "all": return observed daily buckets sorted ascending.
-    const series: TimeSeriesPoint[] = [...counts.entries()]
+    const series = [...counts.entries()]
         .sort(([a], [b]) => a.localeCompare(b))
         .map(([bucket, count]) => ({ bucket, count }));
     return { bucketUnit: 'day', series };
@@ -226,7 +218,7 @@ export class VisitStore {
             mkdirSync(dirname(dbPath), { recursive: true });
         }
         this.db = new DatabaseSync(dbPath);
-        // WAL mode allows ad-hoc sqlite3 terminal queries while the server is writing.
+        // WAL mode lets you run ad-hoc `sqlite3` terminal queries concurrently without lock errors.
         this.db.exec('PRAGMA journal_mode = WAL;');
         this.db.exec('PRAGMA busy_timeout = 5000;');
         this.db.exec(`
@@ -257,18 +249,11 @@ export class VisitStore {
 
     recordVisit(input: VisitInput): VisitRecord {
         const ts = toSqliteUtc(input.timestamp ?? new Date());
-        const stmt = this.db.prepare(`
+        const result = this.db.prepare(`
             INSERT INTO visits (timestamp, country, city, platform, browser, device_model)
             VALUES (?, ?, ?, ?, ?, ?)
-        `);
-        const result = stmt.run(
-            ts,
-            input.country,
-            input.city,
-            input.platform,
-            input.browser,
-            input.deviceModel,
-        );
+        `).run(ts, input.country, input.city, input.platform, input.browser, input.deviceModel);
+
         return {
             id: Number(result.lastInsertRowid),
             timestamp: sqliteUtcToIso(ts),
@@ -282,11 +267,10 @@ export class VisitStore {
 
     recordConversion(input: ConversionInput): ConversionRecord {
         const ts = toSqliteUtc(input.timestamp ?? new Date());
-        const stmt = this.db.prepare(`
+        const result = this.db.prepare(`
             INSERT INTO conversions (timestamp, ffmpeg_command, country, city, platform, browser, device_model)
             VALUES (?, ?, ?, ?, ?, ?, ?)
-        `);
-        const result = stmt.run(
+        `).run(
             ts,
             input.ffmpegCommand,
             input.country,
@@ -295,6 +279,7 @@ export class VisitStore {
             input.browser,
             input.deviceModel,
         );
+
         return {
             id: Number(result.lastInsertRowid),
             timestamp: sqliteUtcToIso(ts),
@@ -308,24 +293,15 @@ export class VisitStore {
     }
 
     getSummary(range: TimeRange, filters: VisitFilters = {}, now = new Date()): DashboardSummary {
-        const sinceUtc = rangeStartUtc(range, now);
-        const { sql: whereSql, params } = buildWhereClause(sinceUtc, filters);
-
-        const totalRow = this.db.prepare(`SELECT COUNT(*) AS count FROM visits ${whereSql}`)
-            .get(...params) as { count: number };
-
-        const totalConversionsRow = this.db.prepare(`SELECT COUNT(*) AS count FROM conversions ${whereSql}`)
-            .get(...params) as { count: number };
-
-        const todayStart = `${now.toISOString().slice(0, 10)} 00:00:00`;
-        const todayWhere = buildWhereClause(todayStart, filters);
-        const todayRow = this.db.prepare(`SELECT COUNT(*) AS count FROM visits ${todayWhere.sql}`)
-            .get(...todayWhere.params) as { count: number };
-        const todayConversionsRow = this.db.prepare(`SELECT COUNT(*) AS count FROM conversions ${todayWhere.sql}`)
-            .get(...todayWhere.params) as { count: number };
-
-        // Most recent matching visit across all time (so "Last Visit" stays helpful even if 24h is quiet).
+        const { sql: whereSql, params } = buildWhereClause(rangeStartUtc(range, now), filters);
+        const todayWhere = buildWhereClause(`${now.toISOString().slice(0, 10)} 00:00:00`, filters);
         const allTimeWhere = buildWhereClause(null, filters);
+
+        const countRows = (table: 'visits' | 'conversions', where: { sql: string; params: string[] }) =>
+            Number((this.db.prepare(`SELECT COUNT(*) AS count FROM ${table} ${where.sql}`)
+                .get(...where.params) as { count: number }).count);
+
+        // Most recent matching visit across all time so "Last visit" stays useful even on quiet days.
         const lastRow = this.db.prepare(`
             SELECT id, timestamp, country, city, platform, browser, device_model
             FROM visits ${allTimeWhere.sql}
@@ -333,6 +309,7 @@ export class VisitStore {
             LIMIT 1
         `).get(...allTimeWhere.params) as RawVisitRow | undefined;
 
+        // Slice "YYYY-MM-DD HH:MM:SS" to 13 chars (hour) for 24h, or 10 chars (day) for longer ranges.
         const bucketLen = range === '24h' ? 13 : 10;
         const seriesRows = this.db.prepare(`
             SELECT substr(timestamp, 1, ${bucketLen}) AS bucket, COUNT(*) AS count
@@ -341,22 +318,18 @@ export class VisitStore {
             ORDER BY bucket ASC
         `).all(...params) as Array<{ bucket: string; count: number }>;
 
-        const countMap = new Map<string, number>();
-        for (const row of seriesRows) {
-            countMap.set(row.bucket, Number(row.count));
-        }
+        const countMap = new Map(seriesRows.map(row => [row.bucket, Number(row.count)]));
         const { bucketUnit, series } = buildZeroFilledSeries(range, countMap, now);
 
-        const topColumn = (column: 'country' | 'platform' | 'browser' | 'device_model'): BreakdownItem[] => {
-            const rows = this.db.prepare(`
+        const topBy = (column: 'country' | 'platform' | 'browser' | 'device_model'): BreakdownItem[] =>
+            (this.db.prepare(`
                 SELECT ${column} AS label, COUNT(*) AS count
                 FROM visits ${whereSql}
                 GROUP BY ${column}
                 ORDER BY count DESC, label ASC
                 LIMIT 12
-            `).all(...params) as Array<{ label: string; count: number }>;
-            return rows.map(r => ({ label: r.label, count: Number(r.count) }));
-        };
+            `).all(...params) as Array<{ label: string; count: number }>)
+                .map(r => ({ label: r.label, count: Number(r.count) }));
 
         const cityRows = this.db.prepare(`
             SELECT city AS label, country, COUNT(*) AS count
@@ -368,53 +341,35 @@ export class VisitStore {
 
         return {
             range,
-            totalVisits: Number(totalRow.count),
-            todayVisits: Number(todayRow.count),
-            totalConversions: Number(totalConversionsRow.count),
-            todayConversions: Number(todayConversionsRow.count),
+            totalVisits: countRows('visits', { sql: whereSql, params }),
+            todayVisits: countRows('visits', todayWhere),
+            totalConversions: countRows('conversions', { sql: whereSql, params }),
+            todayConversions: countRows('conversions', todayWhere),
             lastVisit: lastRow ? toVisitRecord(lastRow) : null,
             bucketUnit,
             series,
             breakdowns: {
-                countries: topColumn('country'),
+                countries: topBy('country'),
                 cities: cityRows.map(r => ({ label: r.label, country: r.country, count: Number(r.count) })),
-                platforms: topColumn('platform'),
-                browsers: topColumn('browser'),
-                deviceModels: topColumn('device_model'),
+                platforms: topBy('platform'),
+                browsers: topBy('browser'),
+                deviceModels: topBy('device_model'),
             },
         };
     }
 
-    listVisits(
-        range: TimeRange,
-        filters: VisitFilters = {},
-        page = 1,
-        pageSize = 25,
-        now = new Date(),
-    ): VisitPage {
-        const safePage = Math.max(1, Math.floor(page));
-        const safePageSize = Math.min(100, Math.max(1, Math.floor(pageSize)));
-        const offset = (safePage - 1) * safePageSize;
-
-        const sinceUtc = rangeStartUtc(range, now);
-        const { sql: whereSql, params } = buildWhereClause(sinceUtc, filters);
-
-        const totalRow = this.db.prepare(`SELECT COUNT(*) AS count FROM visits ${whereSql}`)
-            .get(...params) as { count: number };
-
-        const rows = this.db.prepare(`
-            SELECT id, timestamp, country, city, platform, browser, device_model
-            FROM visits ${whereSql}
-            ORDER BY timestamp DESC, id DESC
-            LIMIT ? OFFSET ?
-        `).all(...params, safePageSize, offset) as unknown as RawVisitRow[];
-
-        return {
-            visits: rows.map(toVisitRecord),
-            total: Number(totalRow.count),
-            page: safePage,
-            pageSize: safePageSize,
-        };
+    listVisits(range: TimeRange, filters: VisitFilters = {}, page = 1, pageSize = 25, now = new Date()): VisitPage {
+        const result = this.queryPage<RawVisitRow, VisitRecord>(
+            'visits',
+            'id, timestamp, country, city, platform, browser, device_model',
+            toVisitRecord,
+            range,
+            filters,
+            page,
+            pageSize,
+            now,
+        );
+        return { visits: result.items, total: result.total, page: result.page, pageSize: result.pageSize };
     }
 
     listConversions(
@@ -424,25 +379,46 @@ export class VisitStore {
         pageSize = 25,
         now = new Date(),
     ): ConversionPage {
+        const result = this.queryPage<RawConversionRow, ConversionRecord>(
+            'conversions',
+            'id, timestamp, ffmpeg_command, country, city, platform, browser, device_model',
+            toConversionRecord,
+            range,
+            filters,
+            page,
+            pageSize,
+            now,
+        );
+        return { conversions: result.items, total: result.total, page: result.page, pageSize: result.pageSize };
+    }
+
+    /** Shared paginated query for both the `visits` and `conversions` tables. */
+    private queryPage<TRaw, TRecord>(
+        table: 'visits' | 'conversions',
+        columns: string,
+        mapRow: (row: TRaw) => TRecord,
+        range: TimeRange,
+        filters: VisitFilters,
+        page: number,
+        pageSize: number,
+        now: Date,
+    ): { items: TRecord[]; total: number; page: number; pageSize: number } {
         const safePage = Math.max(1, Math.floor(page));
         const safePageSize = Math.min(100, Math.max(1, Math.floor(pageSize)));
-        const offset = (safePage - 1) * safePageSize;
+        const { sql: whereSql, params } = buildWhereClause(rangeStartUtc(range, now), filters);
 
-        const sinceUtc = rangeStartUtc(range, now);
-        const { sql: whereSql, params } = buildWhereClause(sinceUtc, filters);
-
-        const totalRow = this.db.prepare(`SELECT COUNT(*) AS count FROM conversions ${whereSql}`)
+        const totalRow = this.db.prepare(`SELECT COUNT(*) AS count FROM ${table} ${whereSql}`)
             .get(...params) as { count: number };
 
         const rows = this.db.prepare(`
-            SELECT id, timestamp, ffmpeg_command, country, city, platform, browser, device_model
-            FROM conversions ${whereSql}
+            SELECT ${columns}
+            FROM ${table} ${whereSql}
             ORDER BY timestamp DESC, id DESC
             LIMIT ? OFFSET ?
-        `).all(...params, safePageSize, offset) as unknown as RawConversionRow[];
+        `).all(...params, safePageSize, (safePage - 1) * safePageSize) as unknown as TRaw[];
 
         return {
-            conversions: rows.map(toConversionRecord),
+            items: rows.map(mapRow),
             total: Number(totalRow.count),
             page: safePage,
             pageSize: safePageSize,

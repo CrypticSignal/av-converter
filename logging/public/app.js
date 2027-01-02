@@ -1,5 +1,19 @@
+/**
+ * Client-side script for the password-protected /visits dashboard.
+ *
+ * Security note: all database values (city, country, browser, FFmpeg command, etc.) are inserted
+ * via `textContent` and DOM nodes — never `innerHTML` — so stored strings can never execute HTML/JS.
+ */
 (() => {
   const PAGE_SIZE = 25;
+  const SVG_NS = 'http://www.w3.org/2000/svg';
+  const FILTER_LABELS = {
+    country: 'Country',
+    city: 'City',
+    platform: 'Platform',
+    browser: 'Browser',
+    deviceModel: 'Device',
+  };
 
   const state = {
     range: '7d',
@@ -16,61 +30,58 @@
     refreshTimer: null,
   };
 
+  const byId = (id) => document.getElementById(id);
   const els = {
-    loginView: document.getElementById('login-view'),
-    loginForm: document.getElementById('login-form'),
-    loginHint: document.getElementById('login-hint'),
-    loginError: document.getElementById('login-error'),
-    loginSubmit: document.getElementById('login-submit'),
-    passwordInput: document.getElementById('password-input'),
-    dashboardView: document.getElementById('dashboard-view'),
-    headerOnlineCount: document.getElementById('header-online-count'),
-    headerOnlineDot: document.getElementById('header-online-dot'),
-    kpiOnline: document.getElementById('kpi-online'),
-    kpiOnlineDot: document.getElementById('kpi-online-dot'),
-    kpiOnlineSub: document.getElementById('kpi-online-sub'),
-    kpiVisitsLabel: document.getElementById('kpi-visits-label'),
-    kpiVisits: document.getElementById('kpi-visits'),
-    kpiToday: document.getElementById('kpi-today'),
-    kpiConversionsLabel: document.getElementById('kpi-conversions-label'),
-    kpiConversions: document.getElementById('kpi-conversions'),
-    kpiConversionsToday: document.getElementById('kpi-conversions-today'),
-    kpiTopCountry: document.getElementById('kpi-top-country'),
-    kpiTopCountrySub: document.getElementById('kpi-top-country-sub'),
-    kpiLastVisit: document.getElementById('kpi-last-visit'),
-    kpiLastVisitSub: document.getElementById('kpi-last-visit-sub'),
-    streamStatus: document.getElementById('stream-status'),
-    rangeSelector: document.getElementById('range-selector'),
-    refreshBtn: document.getElementById('refresh-btn'),
-    logoutBtn: document.getElementById('logout-btn'),
-    activeFilters: document.getElementById('active-filters'),
-    chartSubtitle: document.getElementById('chart-subtitle'),
-    chartTooltip: document.getElementById('chart-tooltip'),
-    chartContainer: document.getElementById('chart-container'),
-    locationTab: document.getElementById('location-tab'),
-    locationList: document.getElementById('location-list'),
-    platformList: document.getElementById('platform-list'),
-    clientTab: document.getElementById('client-tab'),
-    clientList: document.getElementById('client-list'),
-    tableMeta: document.getElementById('table-meta'),
-    prevPage: document.getElementById('prev-page'),
-    nextPage: document.getElementById('next-page'),
-    pageIndicator: document.getElementById('page-indicator'),
-    visitsTbody: document.getElementById('visits-tbody'),
-    conversionsMeta: document.getElementById('conversions-meta'),
-    convPrevPage: document.getElementById('conv-prev-page'),
-    convNextPage: document.getElementById('conv-next-page'),
-    convPageIndicator: document.getElementById('conv-page-indicator'),
-    conversionsTbody: document.getElementById('conversions-tbody'),
+    loginView: byId('login-view'),
+    loginForm: byId('login-form'),
+    loginHint: byId('login-hint'),
+    loginError: byId('login-error'),
+    loginSubmit: byId('login-submit'),
+    passwordInput: byId('password-input'),
+    dashboardView: byId('dashboard-view'),
+    headerOnlineCount: byId('header-online-count'),
+    headerOnlineDot: byId('header-online-dot'),
+    kpiOnline: byId('kpi-online'),
+    kpiOnlineDot: byId('kpi-online-dot'),
+    kpiOnlineSub: byId('kpi-online-sub'),
+    kpiVisitsLabel: byId('kpi-visits-label'),
+    kpiVisits: byId('kpi-visits'),
+    kpiToday: byId('kpi-today'),
+    kpiConversionsLabel: byId('kpi-conversions-label'),
+    kpiConversions: byId('kpi-conversions'),
+    kpiConversionsToday: byId('kpi-conversions-today'),
+    kpiTopCountry: byId('kpi-top-country'),
+    kpiTopCountrySub: byId('kpi-top-country-sub'),
+    kpiLastVisit: byId('kpi-last-visit'),
+    kpiLastVisitSub: byId('kpi-last-visit-sub'),
+    streamStatus: byId('stream-status'),
+    rangeSelector: byId('range-selector'),
+    refreshBtn: byId('refresh-btn'),
+    logoutBtn: byId('logout-btn'),
+    activeFilters: byId('active-filters'),
+    chartSubtitle: byId('chart-subtitle'),
+    chartTooltip: byId('chart-tooltip'),
+    chartContainer: byId('chart-container'),
+    locationTab: byId('location-tab'),
+    locationList: byId('location-list'),
+    platformList: byId('platform-list'),
+    clientTab: byId('client-tab'),
+    clientList: byId('client-list'),
+    tableMeta: byId('table-meta'),
+    prevPage: byId('prev-page'),
+    nextPage: byId('next-page'),
+    pageIndicator: byId('page-indicator'),
+    visitsTbody: byId('visits-tbody'),
+    conversionsMeta: byId('conversions-meta'),
+    convPrevPage: byId('conv-prev-page'),
+    convNextPage: byId('conv-next-page'),
+    convPageIndicator: byId('conv-page-indicator'),
+    conversionsTbody: byId('conversions-tbody'),
   };
 
-  const FILTER_LABELS = {
-    country: 'Country',
-    city: 'City',
-    platform: 'Platform',
-    browser: 'Browser',
-    deviceModel: 'Device',
-  };
+  // ---------------------------------------------------------------------------
+  // Formatting & query helpers
+  // ---------------------------------------------------------------------------
 
   const formatNumber = (n) => new Intl.NumberFormat().format(n || 0);
 
@@ -120,25 +131,31 @@
     return params.toString();
   };
 
-  const matchesActiveFilters = (record) => {
-    for (const [key, value] of Object.entries(state.filters)) {
-      if (value && record[key] !== value) return false;
-    }
-    return true;
+  const matchesActiveFilters = (record) =>
+    Object.entries(state.filters).every(([key, value]) => !value || record[key] === value);
+
+  const resetPagesAndReload = () => {
+    state.page = 1;
+    state.convPage = 1;
+    void loadAllData();
   };
+
+  // ---------------------------------------------------------------------------
+  // Rendering: KPIs, filters, SVG bar chart, breakdowns & tables
+  // ---------------------------------------------------------------------------
 
   const updateOnlineDisplay = (count) => {
     state.onlineCount = Math.max(0, Number(count) || 0);
     const formatted = formatNumber(state.onlineCount);
+    const isActive = state.onlineCount > 0;
     els.headerOnlineCount.textContent = formatted;
     els.kpiOnline.textContent = formatted;
-    const isActive = state.onlineCount > 0;
     els.headerOnlineDot.classList.toggle('active', isActive);
     els.kpiOnlineDot.classList.toggle('active', isActive);
     els.kpiOnlineSub.textContent =
       state.onlineCount === 1
         ? '1 active on site right now'
-        : state.onlineCount > 1
+        : isActive
           ? `${formatted} active on site right now`
           : 'No active visitors right now';
   };
@@ -146,11 +163,8 @@
   const renderFilterBar = () => {
     const entries = Object.entries(state.filters).filter(([, value]) => Boolean(value));
     els.activeFilters.replaceChildren();
-    if (entries.length === 0) {
-      els.activeFilters.classList.add('hidden');
-      return;
-    }
-    els.activeFilters.classList.remove('hidden');
+    els.activeFilters.classList.toggle('hidden', entries.length === 0);
+    if (entries.length === 0) return;
 
     for (const [key, value] of entries) {
       const chip = document.createElement('button');
@@ -159,9 +173,7 @@
       chip.textContent = `${FILTER_LABELS[key] || key}: ${value} ×`;
       chip.addEventListener('click', () => {
         delete state.filters[key];
-        state.page = 1;
-        state.convPage = 1;
-        void loadAllData();
+        resetPagesAndReload();
       });
       els.activeFilters.appendChild(chip);
     }
@@ -172,9 +184,7 @@
     clearBtn.textContent = 'Clear filters';
     clearBtn.addEventListener('click', () => {
       state.filters = {};
-      state.page = 1;
-      state.convPage = 1;
-      void loadAllData();
+      resetPagesAndReload();
     });
     els.activeFilters.appendChild(clearBtn);
   };
@@ -208,6 +218,12 @@
     }
   };
 
+  const svgEl = (tag, attrs) => {
+    const node = document.createElementNS(SVG_NS, tag);
+    for (const [k, v] of Object.entries(attrs)) node.setAttribute(k, String(v));
+    return node;
+  };
+
   const renderChart = (summary) => {
     els.chartContainer.replaceChildren();
     els.chartSubtitle.textContent =
@@ -223,74 +239,61 @@
       return;
     }
 
-    const svgNS = 'http://www.w3.org/2000/svg';
     const width = 960;
     const height = 190;
-    const padLeft = 36;
-    const padRight = 10;
-    const padTop = 14;
-    const padBottom = 26;
-    const innerWidth = width - padLeft - padRight;
-    const innerHeight = height - padTop - padBottom;
+    const pad = { left: 36, right: 10, top: 14, bottom: 26 };
+    const innerW = width - pad.left - pad.right;
+    const innerH = height - pad.top - pad.bottom;
     const maxVal = Math.max(1, ...points.map((p) => p.count));
 
-    const svg = document.createElementNS(svgNS, 'svg');
-    svg.setAttribute('viewBox', `0 0 ${width} ${height}`);
-    svg.setAttribute('class', 'chart-svg');
-    svg.setAttribute('role', 'img');
-    svg.setAttribute('aria-label', 'Human visits over time');
+    const svg = svgEl('svg', {
+      viewBox: `0 0 ${width} ${height}`,
+      class: 'chart-svg',
+      role: 'img',
+      'aria-label': 'Human visits over time',
+    });
 
-    const ticks = [0, Math.ceil(maxVal / 2), maxVal];
-    const uniqueTicks = [...new Set(ticks)];
-    for (const tick of uniqueTicks) {
-      const y = padTop + innerHeight - (tick / maxVal) * innerHeight;
-      const line = document.createElementNS(svgNS, 'line');
-      line.setAttribute('x1', String(padLeft));
-      line.setAttribute('x2', String(width - padRight));
-      line.setAttribute('y1', String(y));
-      line.setAttribute('y2', String(y));
-      line.setAttribute('class', 'chart-grid-line');
-      svg.appendChild(line);
-
-      const text = document.createElementNS(svgNS, 'text');
-      text.setAttribute('x', String(padLeft - 8));
-      text.setAttribute('y', String(y + 4));
-      text.setAttribute('text-anchor', 'end');
-      text.setAttribute('class', 'chart-axis-text');
+    // Horizontal guide lines at 0, midpoint, and max.
+    for (const tick of [...new Set([0, Math.ceil(maxVal / 2), maxVal])]) {
+      const y = pad.top + innerH - (tick / maxVal) * innerH;
+      svg.appendChild(svgEl('line', { x1: pad.left, x2: width - pad.right, y1: y, y2: y, class: 'chart-grid-line' }));
+      const text = svgEl('text', { x: pad.left - 8, y: y + 4, 'text-anchor': 'end', class: 'chart-axis-text' });
       text.textContent = String(tick);
       svg.appendChild(text);
     }
 
-    const step = innerWidth / points.length;
-    const barWidth = Math.max(4, Math.min(34, step * 0.68));
+    const step = innerW / points.length;
+    const barW = Math.max(4, Math.min(34, step * 0.68));
     const labelEvery = Math.max(1, Math.ceil(points.length / 8));
 
     points.forEach((point, idx) => {
-      const x = padLeft + idx * step + (step - barWidth) / 2;
-      const barHeight = point.count > 0 ? Math.max(3, (point.count / maxVal) * innerHeight) : 2;
-      const y = padTop + innerHeight - barHeight;
-      const formattedLabel = formatBucketLabel(point.bucket, summary.bucketUnit);
+      const x = pad.left + idx * step + (step - barW) / 2;
+      const barH = point.count > 0 ? Math.max(3, (point.count / maxVal) * innerH) : 2;
+      const y = pad.top + innerH - barH;
+      const labelText = formatBucketLabel(point.bucket, summary.bucketUnit);
 
-      const rect = document.createElementNS(svgNS, 'rect');
-      rect.setAttribute('x', String(x));
-      rect.setAttribute('y', String(y));
-      rect.setAttribute('width', String(barWidth));
-      rect.setAttribute('height', String(barHeight));
-      rect.setAttribute('rx', '3');
-      rect.setAttribute('class', point.count > 0 ? 'chart-bar' : 'chart-bar-zero');
+      const rect = svgEl('rect', {
+        x,
+        y,
+        width: barW,
+        height: barH,
+        rx: 3,
+        class: point.count > 0 ? 'chart-bar' : 'chart-bar-zero',
+      });
       rect.addEventListener('mouseenter', () => {
-        const suffix = point.count === 1 ? 'visit' : 'visits';
-        els.chartTooltip.textContent = `${formattedLabel} · ${formatNumber(point.count)} ${suffix}`;
+        const unit = point.count === 1 ? 'visit' : 'visits';
+        els.chartTooltip.textContent = `${labelText} · ${formatNumber(point.count)} ${unit}`;
       });
       svg.appendChild(rect);
 
       if (idx % labelEvery === 0 || idx === points.length - 1) {
-        const label = document.createElementNS(svgNS, 'text');
-        label.setAttribute('x', String(x + barWidth / 2));
-        label.setAttribute('y', String(height - 6));
-        label.setAttribute('text-anchor', 'middle');
-        label.setAttribute('class', 'chart-axis-text');
-        label.textContent = formattedLabel;
+        const label = svgEl('text', {
+          x: x + barW / 2,
+          y: height - 6,
+          'text-anchor': 'middle',
+          class: 'chart-axis-text',
+        });
+        label.textContent = labelText;
         svg.appendChild(label);
       }
     });
@@ -313,14 +316,11 @@
       const row = document.createElement('button');
       row.type = 'button';
       row.className = 'breakdown-row';
-      if (state.filters[filterKey] === item.label) {
-        row.classList.add('selected');
-      }
+      row.classList.toggle('selected', state.filters[filterKey] === item.label);
 
       const bar = document.createElement('span');
       bar.className = 'breakdown-bar';
       bar.style.width = `${Math.max(4, Math.round((item.count / maxCount) * 100))}%`;
-      row.appendChild(bar);
 
       const nameWrap = document.createElement('span');
       nameWrap.className = 'breakdown-name';
@@ -331,45 +331,43 @@
         meta.textContent = item.country;
         nameWrap.appendChild(meta);
       }
-      row.appendChild(nameWrap);
 
       const countSpan = document.createElement('span');
       countSpan.className = 'breakdown-count mono';
       const pct = total > 0 ? Math.round((item.count / total) * 100) : 0;
       countSpan.textContent = `${formatNumber(item.count)} (${pct}%)`;
-      row.appendChild(countSpan);
 
+      row.append(bar, nameWrap, countSpan);
       row.addEventListener('click', () => {
-        if (state.filters[filterKey] === item.label) {
-          delete state.filters[filterKey];
-        } else {
-          state.filters[filterKey] = item.label;
-        }
-        state.page = 1;
-        state.convPage = 1;
-        void loadAllData();
+        if (state.filters[filterKey] === item.label) delete state.filters[filterKey];
+        else state.filters[filterKey] = item.label;
+        resetPagesAndReload();
       });
-
       container.appendChild(row);
     }
   };
 
   const renderBreakdowns = (summary) => {
-    const locationItems =
-      state.locationMode === 'cities' ? summary.breakdowns.cities : summary.breakdowns.countries;
-    const locationKey = state.locationMode === 'cities' ? 'city' : 'country';
-    renderBreakdownList(els.locationList, locationItems, locationKey, summary.totalVisits);
-
+    const isCities = state.locationMode === 'cities';
+    renderBreakdownList(
+      els.locationList,
+      isCities ? summary.breakdowns.cities : summary.breakdowns.countries,
+      isCities ? 'city' : 'country',
+      summary.totalVisits,
+    );
     renderBreakdownList(els.platformList, summary.breakdowns.platforms, 'platform', summary.totalVisits);
 
-    const clientItems =
-      state.clientMode === 'deviceModels' ? summary.breakdowns.deviceModels : summary.breakdowns.browsers;
-    const clientKey = state.clientMode === 'deviceModels' ? 'deviceModel' : 'browser';
-    renderBreakdownList(els.clientList, clientItems, clientKey, summary.totalVisits);
+    const isDevices = state.clientMode === 'deviceModels';
+    renderBreakdownList(
+      els.clientList,
+      isDevices ? summary.breakdowns.deviceModels : summary.breakdowns.browsers,
+      isDevices ? 'deviceModel' : 'browser',
+      summary.totalVisits,
+    );
   };
 
   const createTimeCell = (timestamp) => {
-    const timeTd = document.createElement('td');
+    const td = document.createElement('td');
     const primary = document.createElement('span');
     primary.className = 'time-primary mono';
     primary.textContent = formatLocalTimestamp(timestamp);
@@ -377,127 +375,98 @@
     relative.className = 'time-relative';
     relative.dataset.timestamp = timestamp;
     relative.textContent = formatRelativeTime(timestamp);
-    timeTd.append(primary, relative);
-    return timeTd;
+    td.append(primary, relative);
+    return td;
+  };
+
+  const textCell = (text) => {
+    const td = document.createElement('td');
+    td.textContent = text;
+    return td;
   };
 
   const createVisitRow = (visit, highlight = false) => {
     const tr = document.createElement('tr');
     if (highlight) tr.className = 'live-flash';
-
-    const locationTd = document.createElement('td');
-    locationTd.textContent = `${visit.city}, ${visit.country}`;
-
-    const platformTd = document.createElement('td');
-    platformTd.textContent = visit.platform;
-
-    const browserTd = document.createElement('td');
-    browserTd.textContent = visit.browser;
-
-    const deviceTd = document.createElement('td');
-    deviceTd.textContent = visit.deviceModel;
-
-    tr.append(createTimeCell(visit.timestamp), locationTd, platformTd, browserTd, deviceTd);
+    tr.append(
+      createTimeCell(visit.timestamp),
+      textCell(`${visit.city}, ${visit.country}`),
+      textCell(visit.platform),
+      textCell(visit.browser),
+      textCell(visit.deviceModel),
+    );
     return tr;
   };
 
   const createConversionRow = (conversion, highlight = false) => {
     const tr = document.createElement('tr');
     if (highlight) tr.className = 'live-flash';
-
     const cmdTd = document.createElement('td');
     const code = document.createElement('code');
     code.className = 'cmd-code';
     code.textContent = conversion.ffmpegCommand;
     cmdTd.appendChild(code);
 
-    const locationTd = document.createElement('td');
-    locationTd.textContent = `${conversion.city}, ${conversion.country}`;
-
-    const platformTd = document.createElement('td');
-    platformTd.textContent = conversion.platform;
-
-    const browserTd = document.createElement('td');
-    browserTd.textContent = conversion.browser;
-
-    const deviceTd = document.createElement('td');
-    deviceTd.textContent = conversion.deviceModel;
-
-    tr.append(createTimeCell(conversion.timestamp), cmdTd, locationTd, platformTd, browserTd, deviceTd);
+    tr.append(
+      createTimeCell(conversion.timestamp),
+      cmdTd,
+      textCell(`${conversion.city}, ${conversion.country}`),
+      textCell(conversion.platform),
+      textCell(conversion.browser),
+      textCell(conversion.deviceModel),
+    );
     return tr;
   };
 
-  const renderVisitsTable = (data) => {
-    els.visitsTbody.replaceChildren();
+  /** Shared paginated table renderer for both Recent visits and Completed file conversions. */
+  const renderTable = ({ tbody, metaEl, pageEl, prevBtn, nextBtn, rows, data, colSpan, noun, emptyText, buildRow }) => {
+    tbody.replaceChildren();
     const totalPages = Math.max(1, Math.ceil(data.total / data.pageSize));
     const start = data.total === 0 ? 0 : (data.page - 1) * data.pageSize + 1;
     const end = Math.min(data.total, data.page * data.pageSize);
-    els.tableMeta.textContent =
+    metaEl.textContent =
       data.total === 0
-        ? 'No visits match the current range and filters'
-        : `Showing ${formatNumber(start)}–${formatNumber(end)} of ${formatNumber(data.total)} visits`;
-    els.pageIndicator.textContent = `Page ${data.page} / ${totalPages}`;
-    els.prevPage.disabled = data.page <= 1;
-    els.nextPage.disabled = data.page >= totalPages;
+        ? `No ${noun} match the current range and filters`
+        : `Showing ${formatNumber(start)}–${formatNumber(end)} of ${formatNumber(data.total)} ${noun}`;
+    pageEl.textContent = `Page ${data.page} / ${totalPages}`;
+    prevBtn.disabled = data.page <= 1;
+    nextBtn.disabled = data.page >= totalPages;
 
-    if (data.visits.length === 0) {
+    if (rows.length === 0) {
       const tr = document.createElement('tr');
       const td = document.createElement('td');
-      td.colSpan = 5;
+      td.colSpan = colSpan;
       td.className = 'empty-state';
-      td.textContent = 'No visits recorded yet.';
+      td.textContent = emptyText;
       tr.appendChild(td);
-      els.visitsTbody.appendChild(tr);
+      tbody.appendChild(tr);
       return;
     }
 
-    for (const visit of data.visits) {
-      els.visitsTbody.appendChild(createVisitRow(visit));
-    }
+    for (const row of rows) tbody.appendChild(buildRow(row));
   };
 
-  const renderConversionsTable = (data) => {
-    els.conversionsTbody.replaceChildren();
-    const totalPages = Math.max(1, Math.ceil(data.total / data.pageSize));
-    const start = data.total === 0 ? 0 : (data.page - 1) * data.pageSize + 1;
-    const end = Math.min(data.total, data.page * data.pageSize);
-    els.conversionsMeta.textContent =
-      data.total === 0
-        ? 'No completed conversions match the current range and filters'
-        : `Showing ${formatNumber(start)}–${formatNumber(end)} of ${formatNumber(data.total)} conversions`;
-    els.convPageIndicator.textContent = `Page ${data.page} / ${totalPages}`;
-    els.convPrevPage.disabled = data.page <= 1;
-    els.convNextPage.disabled = data.page >= totalPages;
-
-    if (data.conversions.length === 0) {
-      const tr = document.createElement('tr');
-      const td = document.createElement('td');
-      td.colSpan = 6;
-      td.className = 'empty-state';
-      td.textContent = 'No completed conversions recorded yet.';
-      tr.appendChild(td);
-      els.conversionsTbody.appendChild(tr);
-      return;
-    }
-
-    for (const conversion of data.conversions) {
-      els.conversionsTbody.appendChild(createConversionRow(conversion));
-    }
+  /** Prepend a newly arrived SSE record at the top of page 1 if it matches active filters. */
+  const prependLiveRow = (tbody, currentPage, record, buildRow) => {
+    if (currentPage !== 1 || !matchesActiveFilters(record)) return;
+    if (tbody.querySelector('.empty-state')) tbody.replaceChildren();
+    tbody.prepend(buildRow(record, true));
+    while (tbody.children.length > PAGE_SIZE) tbody.lastElementChild.remove();
   };
+
+  // ---------------------------------------------------------------------------
+  // Authentication, data loading & live SSE stream
+  // ---------------------------------------------------------------------------
 
   const showLogin = (configured = true) => {
     disconnectStream();
     els.dashboardView.classList.add('hidden');
     els.loginView.classList.remove('hidden');
-    if (!configured) {
-      els.loginHint.textContent =
-        'No dashboard password is set yet. Run "python3 set_password.py --visits" on the server.';
-      els.loginSubmit.disabled = true;
-    } else {
-      els.loginHint.textContent = 'Enter the visits dashboard password to view human traffic.';
-      els.loginSubmit.disabled = false;
-      els.passwordInput.focus();
-    }
+    els.loginSubmit.disabled = !configured;
+    els.loginHint.textContent = configured
+      ? 'Enter the visits dashboard password to view human traffic.'
+      : 'No dashboard password is set yet. Run "python3 set_password.py --visits" on the server.';
+    if (configured) els.passwordInput.focus();
   };
 
   const showDashboard = () => {
@@ -526,20 +495,47 @@
         fetchJson(`/visits/api/conversions?${buildQueryParams({ page: state.convPage, pageSize: PAGE_SIZE })}`),
       ]);
       if (!summary || !visitsPage || !conversionsPage) return;
+
       state.summary = summary;
       state.visitsPage = visitsPage;
       state.conversionsPage = conversionsPage;
+
       updateOnlineDisplay(summary.onlineCount);
       renderKpis(summary);
       renderChart(summary);
       renderBreakdowns(summary);
-      renderVisitsTable(visitsPage);
-      renderConversionsTable(conversionsPage);
+      renderTable({
+        tbody: els.visitsTbody,
+        metaEl: els.tableMeta,
+        pageEl: els.pageIndicator,
+        prevBtn: els.prevPage,
+        nextBtn: els.nextPage,
+        rows: visitsPage.visits,
+        data: visitsPage,
+        colSpan: 5,
+        noun: 'visits',
+        emptyText: 'No visits recorded yet.',
+        buildRow: createVisitRow,
+      });
+      renderTable({
+        tbody: els.conversionsTbody,
+        metaEl: els.conversionsMeta,
+        pageEl: els.convPageIndicator,
+        prevBtn: els.convPrevPage,
+        nextBtn: els.convNextPage,
+        rows: conversionsPage.conversions,
+        data: conversionsPage,
+        colSpan: 6,
+        noun: 'conversions',
+        emptyText: 'No completed conversions recorded yet.',
+        buildRow: createConversionRow,
+      });
     } catch (err) {
       console.error('Failed to load dashboard data:', err);
     }
   };
 
+  // Debounce full KPI/chart refreshes if several live events arrive back-to-back.
   const scheduleSummaryRefresh = () => {
     if (state.refreshTimer) clearTimeout(state.refreshTimer);
     state.refreshTimer = setTimeout(() => {
@@ -560,6 +556,7 @@
     els.streamStatus.textContent = 'Connecting…';
     els.streamStatus.classList.remove('live');
 
+    // EventSource automatically attaches the HttpOnly visits_session cookie on same-origin requests.
     const source = new EventSource('/visits/api/stream');
     state.eventSource = source;
 
@@ -569,47 +566,61 @@
     };
 
     source.onopen = markLive;
-
     source.onmessage = (event) => {
       markLive();
       try {
         const payload = JSON.parse(event.data);
-        if (typeof payload.onlineCount === 'number') {
-          updateOnlineDisplay(payload.onlineCount);
-        }
+        if (typeof payload.onlineCount === 'number') updateOnlineDisplay(payload.onlineCount);
+
         if (payload.type === 'visit' && payload.visit) {
-          if (state.page === 1 && matchesActiveFilters(payload.visit)) {
-            const emptyRow = els.visitsTbody.querySelector('.empty-state');
-            if (emptyRow) els.visitsTbody.replaceChildren();
-            els.visitsTbody.prepend(createVisitRow(payload.visit, true));
-            while (els.visitsTbody.children.length > PAGE_SIZE) {
-              els.visitsTbody.lastElementChild.remove();
-            }
-          }
+          prependLiveRow(els.visitsTbody, state.page, payload.visit, createVisitRow);
           scheduleSummaryRefresh();
         } else if (payload.type === 'conversion' && payload.conversion) {
-          if (state.convPage === 1 && matchesActiveFilters(payload.conversion)) {
-            const emptyRow = els.conversionsTbody.querySelector('.empty-state');
-            if (emptyRow) els.conversionsTbody.replaceChildren();
-            els.conversionsTbody.prepend(createConversionRow(payload.conversion, true));
-            while (els.conversionsTbody.children.length > PAGE_SIZE) {
-              els.conversionsTbody.lastElementChild.remove();
-            }
-          }
+          prependLiveRow(els.conversionsTbody, state.convPage, payload.conversion, createConversionRow);
           scheduleSummaryRefresh();
         }
       } catch (err) {
         console.error('Invalid stream event:', err);
       }
     };
-
     source.onerror = () => {
       els.streamStatus.textContent = 'Reconnecting…';
       els.streamStatus.classList.remove('live');
     };
   };
 
-  // Keep relative timestamps fresh without reloading data.
+  // ---------------------------------------------------------------------------
+  // Event wiring & startup
+  // ---------------------------------------------------------------------------
+
+  const bindSegmented = (container, attr, onSelect) => {
+    container.addEventListener('click', (event) => {
+      const btn = event.target.closest(`button[data-${attr}]`);
+      if (!btn) return;
+      for (const b of container.querySelectorAll('button')) b.classList.toggle('active', b === btn);
+      onSelect(btn.dataset[attr]);
+    });
+  };
+
+  const bindPagination = (prevBtn, nextBtn, pageKey, dataKey) => {
+    prevBtn.addEventListener('click', () => {
+      if (state[pageKey] > 1) {
+        state[pageKey] -= 1;
+        void loadAllData();
+      }
+    });
+    nextBtn.addEventListener('click', () => {
+      const data = state[dataKey];
+      if (!data) return;
+      const totalPages = Math.max(1, Math.ceil(data.total / data.pageSize));
+      if (state[pageKey] < totalPages) {
+        state[pageKey] += 1;
+        void loadAllData();
+      }
+    });
+  };
+
+  // Keep relative timestamps ("2m ago") fresh without re-fetching data.
   setInterval(() => {
     if (els.dashboardView.classList.contains('hidden')) return;
     if (state.summary?.lastVisit) {
@@ -620,7 +631,6 @@
     }
   }, 15_000);
 
-  // Event listeners
   els.loginForm.addEventListener('submit', async (event) => {
     event.preventDefault();
     els.loginError.classList.add('hidden');
@@ -653,84 +663,31 @@
     showLogin(true);
   });
 
-  els.refreshBtn.addEventListener('click', () => {
-    void loadAllData();
-  });
+  els.refreshBtn.addEventListener('click', () => void loadAllData());
 
-  els.rangeSelector.addEventListener('click', (event) => {
-    const btn = event.target.closest('button[data-range]');
-    if (!btn) return;
-    state.range = btn.dataset.range;
-    state.page = 1;
-    state.convPage = 1;
-    for (const b of els.rangeSelector.querySelectorAll('button')) {
-      b.classList.toggle('active', b === btn);
-    }
-    void loadAllData();
+  bindSegmented(els.rangeSelector, 'range', (range) => {
+    state.range = range;
+    resetPagesAndReload();
   });
-
-  els.locationTab.addEventListener('click', (event) => {
-    const btn = event.target.closest('button[data-mode]');
-    if (!btn) return;
-    state.locationMode = btn.dataset.mode;
-    for (const b of els.locationTab.querySelectorAll('button')) {
-      b.classList.toggle('active', b === btn);
-    }
+  bindSegmented(els.locationTab, 'mode', (mode) => {
+    state.locationMode = mode;
+    if (state.summary) renderBreakdowns(state.summary);
+  });
+  bindSegmented(els.clientTab, 'mode', (mode) => {
+    state.clientMode = mode;
     if (state.summary) renderBreakdowns(state.summary);
   });
 
-  els.clientTab.addEventListener('click', (event) => {
-    const btn = event.target.closest('button[data-mode]');
-    if (!btn) return;
-    state.clientMode = btn.dataset.mode;
-    for (const b of els.clientTab.querySelectorAll('button')) {
-      b.classList.toggle('active', b === btn);
-    }
-    if (state.summary) renderBreakdowns(state.summary);
-  });
+  bindPagination(els.prevPage, els.nextPage, 'page', 'visitsPage');
+  bindPagination(els.convPrevPage, els.convNextPage, 'convPage', 'conversionsPage');
 
-  els.prevPage.addEventListener('click', () => {
-    if (state.page > 1) {
-      state.page -= 1;
-      void loadAllData();
-    }
-  });
-
-  els.nextPage.addEventListener('click', () => {
-    if (!state.visitsPage) return;
-    const totalPages = Math.max(1, Math.ceil(state.visitsPage.total / state.visitsPage.pageSize));
-    if (state.page < totalPages) {
-      state.page += 1;
-      void loadAllData();
-    }
-  });
-
-  els.convPrevPage.addEventListener('click', () => {
-    if (state.convPage > 1) {
-      state.convPage -= 1;
-      void loadAllData();
-    }
-  });
-
-  els.convNextPage.addEventListener('click', () => {
-    if (!state.conversionsPage) return;
-    const totalPages = Math.max(1, Math.ceil(state.conversionsPage.total / state.conversionsPage.pageSize));
-    if (state.convPage < totalPages) {
-      state.convPage += 1;
-      void loadAllData();
-    }
-  });
-
-  // Bootstrap auth check
+  // Check whether the browser already holds a valid session cookie on initial load.
   (async () => {
     try {
       const res = await fetch('/visits/api/auth', { cache: 'no-store' });
       const data = await res.json();
-      if (data.authenticated) {
-        showDashboard();
-      } else {
-        showLogin(Boolean(data.configured));
-      }
+      if (data.authenticated) showDashboard();
+      else showLogin(Boolean(data.configured));
     } catch {
       showLogin(true);
     }
